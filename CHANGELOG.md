@@ -27,6 +27,9 @@
 
 ## Unreleased
 
+- recordings: export an authorized lesson replay with a private original copy,
+  mono WAV, timed transcript, timestamped JPEGs and a stable-page PDF for an
+  explicitly selected projection stream.
 - timetable: admit the expected identity echo in both internal-only GSMIS
   context documents. The application document is checked for
   status/MIME/non-emptiness and dropped, and `initXsxx` is consumed only by

@@ -591,6 +591,72 @@ region, so those early captures could not establish subtitle absence. A
 subtitle toggle while paused left the captured pixels unchanged; that control
 is inconclusive, not evidence of removal or general synchronization.
 
+## Lesson replay export
+
+`buaa recordings export` reads one JSON object and writes a new directory
+under an existing owner-controlled `0700` parent. Supply an authorized local
+MP4 and an explicit trusted Python interpreter with PyAV, NumPy and MJPEG
+encoding. To acquire the selected lesson in the same invocation, use
+`recordings export --online` and choose `source.kind: "classroom"` with
+`course_id`, `sub_id` and an existing `session_ref`. The command uses the
+governed full-body media download. It reuses the session without signing in.
+
+```json
+{
+  "authorized": true,
+  "output": "/private/exports/lesson-01",
+  "python": "/private/media-venv/bin/python",
+  "source": {"kind": "local", "path": "/private/sources/replay.mp4"},
+  "presentation": {"kind": "local", "path": "/private/sources/screen.ts"},
+  "frame_interval_seconds": 60,
+  "transcript": {
+    "kind": "openvino",
+    "runner": "/private/tools/transcribe_whisper_openvino.py",
+    "model_dir": "/private/models/whisper",
+    "model_manifest": "/private/models/fixed-model-manifest.json"
+  }
+}
+```
+
+- `export.json` records each original's byte count and SHA-256. Local originals
+  are copied as `recording.mp4` and optionally `presentation.mp4` or
+  `presentation.ts`. Downloaded originals keep their verified names and media
+  receipts. The decoder writes `audio.wav` as 16 kHz mono PCM and records the
+  audio sample count and the first available source timestamp. It preserves
+  observed gaps as silence, reports inserted samples, and refuses an
+  overlapping audio timeline.
+- `frames/` contains JPEGs taken from the selected replay video at the first
+  decoded frame and the configured interval. Frame records carry the exact
+  native PTS and time base, plus milliseconds relative to that track's first
+  decoded frame. `video_stream` selects the zero-based ordinal among video
+  streams and defaults to `0` for a local file or classroom replay.
+- The OpenVINO option invokes the operator's trusted local runner on the WAV
+  with its model manifest. The runner uses 28-second inference windows at a
+  27-second stride. Export checks binding to the WAV digest, window coverage
+  and the last sample, then writes `transcript.json` and `transcript.srt` when
+  text cues are available. These timings describe inference windows. To reuse
+  an existing native or derived track, pass `transcript.kind: "segments"` with
+  an array of normalized `start_ms`, `end_ms` and `text` cues. If the text
+  cannot be represented literally in SRT, the export keeps the JSON and
+  records `srt_unrepresentable`. Supplied cue timing and its association with
+  the media remain operator assertions.
+- To produce `slides.pdf`, supply a separate MP4 or MPEG-TS (`.ts`) projection
+  file, or use `presentation: {"kind":"embedded","video_stream":1}` for a
+  distinct video track in the same MP4. The exporter samples the projection,
+  compares downscaled images and waits for a stable change before selecting a
+  page. The PDF embeds the selected color JPEGs in playback order and
+  `export.json` maps page order to their timestamps. Selection is heuristic.
+  The PDF is image-based. Choose the projection role explicitly, because the
+  reviewed classroom download only declares one playback URL without role
+  labels. Separate input streams retain separate clocks.
+
+Stdout returns structural facts and relative artifact names. The manifest
+reports a `partial` result and per-stage `fallback_reason` when some artifacts
+cannot be produced. A partial export retains the admitted originals and any
+completed derivatives. An interrupted run can leave `.buaa-export-<name>`
+in the private parent. Preserve its receipts and continue offline using the
+retained media and a new output name. Existing destinations are refused.
+
 ## Offline subtitle export
 
 `buaa recordings subtitles export` reads JSON from stdin containing

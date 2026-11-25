@@ -4703,6 +4703,20 @@
       "remaining": "Linux x86-64 only. Physical speaker output, whole authorized native-track/media binding, VLC rendered-cue synchronization and live playback remain unverified. The network filter is not a general decoder/filesystem sandbox and permits local Unix IPC."
     },
     {
+      "id": "recordings-export",
+      "title": "Lesson replay bundle and projection slide PDF",
+      "status": "implemented-offline",
+      "acceptance": "Export one authorized local replay into a new private directory with an intact original, 16 kHz mono WAV, timed transcript, timestamped JPEGs, and a stable-change slide PDF when an explicit projection stream is supplied. Preserve native frame timing and report incomplete derivation stages.",
+      "sources": ["docs/RECORDINGS.md#lesson-replay-export"],
+      "evidence": {
+        "command": "buaa recordings export [--online]",
+        "offline_regression": "The complete recording export, subtitle export and replay receipt integration files passed 12 tests. A synthetic two-video-track MP4 preserved the WAV tail, exported camera frames at 0, 4, 8 and 12 seconds, and produced slide pages at 0 and 8 seconds despite pointer motion and a brief flash. A missing projection yielded a partial export. A gapped audio stream retained 31,744 silent samples and a literal comparison remained in JSON when SRT refused it.",
+        "retained_course_proof": "An authorized retained VGA source and a 24-second remuxed clip from that source exercised the actual CLI, PyAV decoder, and local OpenVINO Whisper. The bundle retained both original inputs, wrote a 384,000-sample WAV, six timestamped frames, one inference window covering WAV EOF, SRT text and an eight-page PDF. Ghostscript independently rendered the pages and their raster pixels were compared to the exported JPEGs.",
+        "online_boundary": "Online primary acquisition reuses the complete, governed classroom media download and an operator-supplied stored session. Current MSA playback declarations do not identify a separate projection role. The operator supplies a local projection source or a distinct video track ordinal.",
+        "privacy": "Originals, timed text and frames stay in the operator's private directory. Stdout and export.json omit credentials, remote URLs, text content and absolute paths. Online acquisition also keeps the existing private media receipt with the original."
+      }
+    },
+    {
       "id": "recording-live-playback",
       "title": "mpv/VLC realtime live playback",
       "status": "pending",

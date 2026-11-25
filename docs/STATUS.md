@@ -1979,6 +1979,19 @@ bounded stop: mpv and VLC both reported `stopped_by_bound` (VLC exit code 0)
 with `media.binding: local_receipt_match` against the recorded digest. Rendered
 subtitle synchronization was not exercised in that run and remains unverified.
 
+### Lesson export and projection PDF
+
+The local `recordings export` path was exercised with an authorized retained
+VGA replay and a 24-second clip remuxed from that same source. It wrote a
+384,000-sample WAV, six timestamped frames, an OpenVINO transcript through
+WAV EOF, and an eight-page PDF from the longer projection clip. Ghostscript
+rendered all pages and their pixels were compared with the selected JPEGs.
+A separate two-video-track fixture checked stable page changes, a transient
+flash, and pointer motion. Other offline checks covered inserted silence and
+preservation of literal transcript text when SRT export refused it. The
+online command reuses the existing classroom download. The operator selects
+the projection file or video track explicitly. [Lesson export](RECORDINGS.md#lesson-replay-export)
+
 ### Native subtitle online read blocked (2026-10-30)
 
 `recordings subtitles --online` with the same stored session returned
