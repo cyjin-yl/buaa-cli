@@ -66,6 +66,7 @@ enum Presentation {
     Embedded {
         video_stream: u32,
     },
+    Replay {},
 }
 
 #[derive(Serialize)]
@@ -199,7 +200,7 @@ fn parse(input: &str, online: bool) -> Result<Request, Error> {
         }
         Some(Presentation::Embedded { video_stream })
             if *video_stream < 32 && *video_stream != camera => {}
-        None => {}
+        Some(Presentation::Replay {}) | None => {}
         _ => return Err(invalid()),
     }
     request.transcript.validate()?;
@@ -549,6 +550,9 @@ pub fn export(input: &str, online: bool) -> Result<Value, Error> {
                 Some(Presentation::Embedded { video_stream }) => {
                     json!({"file":original.file,"video_stream":video_stream})
                 }
+                Some(Presentation::Replay {}) => {
+                    json!({"file":original.file,"video_stream":camera,"same_replay_track":true})
+                }
                 _ => Value::Null,
             },
             None,
@@ -651,7 +655,10 @@ pub fn schema() -> Value {
                 {"type":"object","additionalProperties":false,"required":["kind","path"],
                  "properties":{"kind":{"const":"local"},"path":path,"video_stream":video}},
                 {"type":"object","additionalProperties":false,"required":["kind","video_stream"],
-                 "properties":{"kind":{"const":"embedded"},"video_stream":video}}]},
+                 "properties":{"kind":{"const":"embedded"},"video_stream":video}},
+                {"type":"object","additionalProperties":false,"required":["kind"],
+                 "properties":{"kind":{"const":"replay"}},
+                 "description":"Select the primary replay video as projection. Use when the replay itself is a screen recording."}]},
             "transcript":{"oneOf":[
                 {"type":"object","additionalProperties":false,"required":["kind","segments"],
                  "properties":{"kind":{"const":"segments"},"segments":{"type":"array","minItems":1,"maxItems":20000,

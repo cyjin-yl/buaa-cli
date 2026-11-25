@@ -640,15 +640,19 @@ governed full-body media download. It reuses the session without signing in.
   cannot be represented literally in SRT, the export keeps the JSON and
   records `srt_unrepresentable`. Supplied cue timing and its association with
   the media remain operator assertions.
-- To produce `slides.pdf`, supply a separate MP4 or MPEG-TS (`.ts`) projection
-  file, or use `presentation: {"kind":"embedded","video_stream":1}` for a
-  distinct video track in the same MP4. The exporter samples the projection,
+- To produce `slides.pdf`, use `presentation: {"kind":"replay"}` when the
+  lesson's primary replay is itself a screen recording. This also works
+  with `--online` and uses the downloaded MP4 directly. You can supply a
+  separate MP4 or MPEG-TS (`.ts`) projection file, or use
+  `presentation: {"kind":"embedded","video_stream":1}` for a distinct video
+  track in the same MP4. The exporter samples the projection,
   compares downscaled images and waits for a stable change before selecting a
   page. The PDF embeds the selected color JPEGs in playback order and
   `export.json` maps page order to their timestamps. Selection is heuristic.
-  The PDF is image-based. Choose the projection role explicitly, because the
-  reviewed classroom download only declares one playback URL without role
-  labels. Separate input streams retain separate clocks.
+  The PDF is image-based. The caller selects the projection video since the
+  reviewed classroom source has no role labels. Separate source tracks retain
+  their own clocks. The manifest marks primary-track reuse with
+  `presentation_source.same_replay_track`.
 
 Stdout returns structural facts and relative artifact names. The manifest
 reports a `partial` result and per-stage `fallback_reason` when some artifacts
@@ -656,6 +660,23 @@ cannot be produced. A partial export retains the admitted originals and any
 completed derivatives. An interrupted run can leave `.buaa-export-<name>`
 in the private parent. Preserve its receipts and continue offline using the
 retained media and a new output name. Existing destinations are refused.
+
+### Projection availability in SPOC classroom replay
+
+The observed SPOC **教室直录播** entry opens the classroom player. In retained
+data, 66 distinct published `get-sub-info` responses each declared one MP4 in
+`data.playurl`. All 78 lesson/detail pairs matched media paths within their
+session cache scopes through `data.playurl` and `data.content.playback.url`.
+Eight retained MP4s each contained one video track. Frames sampled from three
+showed the classroom and its physical projection screens. Earlier Life
+observations also record SPOC replays whose video is entirely courseware.
+
+The separately observed legacy iClass player declares a digital projection
+HLS stream in `vgaStreamHlsUrl`. A retained segment of that stream supplied
+the projection PDF verification. Direct projection acquisition from SPOC
+needs a same-lesson declaration for that source from the classroom player.
+For a SPOC replay already containing the full-screen courseware, select
+`presentation.kind: "replay"` to derive the PDF from its published media.
 
 ## Offline subtitle export
 

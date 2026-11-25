@@ -90,6 +90,8 @@ fn refuses_ambiguous_request_and_cross_role_selection_before_acquisition() {
     rejected(invoke(&serialized, &["--online"]), "invalid_input", 2);
     input["presentation"] = json!({"kind":"embedded","video_stream":0});
     rejected(invoke(&input.to_string(), &[]), "invalid_input", 2);
+    input["presentation"] = json!({"kind":"replay","video_stream":1});
+    rejected(invoke(&input.to_string(), &[]), "invalid_input", 2);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 

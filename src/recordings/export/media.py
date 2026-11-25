@@ -88,7 +88,16 @@ def parse_request(raw):
     presentation = request["presentation"]
     if presentation is not None:
         require(type(presentation) is dict, "invalid_request")
-        require(set(presentation) == {"file", "video_stream"}, "invalid_request")
+        fields = {"file", "video_stream"}
+        if "same_replay_track" in presentation:
+            fields.add("same_replay_track")
+            require(
+                presentation["same_replay_track"] is True
+                and presentation.get("file") == request["original"]
+                and presentation.get("video_stream") == request["camera_video"],
+                "invalid_request",
+            )
+        require(set(presentation) == fields, "invalid_request")
         if presentation["file"] != PROJECTION_TS:
             require_mp4_basename(presentation["file"])
         integer(presentation["video_stream"], 0, 31)
@@ -487,8 +496,8 @@ def write_pdf(files, directory, pages):
 
 def export_presentation(root, request, files):
     selection = request["presentation"]
-    # A second label for the same physical track is not projection evidence.
-    if selection["video_stream"] == request["camera_video"]:
+    # Reuse of the primary track requires the caller's explicit replay choice.
+    if not selection.get("same_replay_track") and selection["video_stream"] == request["camera_video"]:
         require(selection["file"] != request["original"], "track_not_distinct")
         try:
             camera_stat = os.stat(request["original"], dir_fd=root, follow_symlinks=False)
