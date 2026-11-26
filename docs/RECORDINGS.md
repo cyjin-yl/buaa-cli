@@ -649,10 +649,11 @@ governed full-body media download. It reuses the session without signing in.
   compares downscaled images and waits for a stable change before selecting a
   page. The PDF embeds the selected color JPEGs in playback order and
   `export.json` maps page order to their timestamps. Selection is heuristic.
-  The PDF is image-based. The caller selects the projection video since the
-  reviewed classroom source has no role labels. Separate source tracks retain
-  their own clocks. The manifest marks primary-track reuse with
-  `presentation_source.same_replay_track`.
+  The PDF is image-based. Supply the downloaded PPT MP4 as
+  `presentation: {"kind":"local","path":"/private/sources/screen.mp4"}`
+  when the platform publishes a separate screen recording. Separate source
+  tracks retain their own clocks. The manifest marks primary-track reuse
+  with `presentation_source.same_replay_track`.
 
 Stdout returns structural facts and relative artifact names. The manifest
 reports a `partial` result and per-stage `fallback_reason` when some artifacts
@@ -663,20 +664,43 @@ retained media and a new output name. Existing destinations are refused.
 
 ### Projection availability in SPOC classroom replay
 
-The observed SPOC **教室直录播** entry opens the classroom player. In retained
-data, 66 distinct published `get-sub-info` responses each declared one MP4 in
-`data.playurl`. All 78 lesson/detail pairs matched media paths within their
-session cache scopes through `data.playurl` and `data.content.playback.url`.
-Eight retained MP4s each contained one video track. Frames sampled from three
-showed the classroom and its physical projection screens. Earlier Life
-observations also record SPOC replays whose video is entirely courseware.
+The SPOC **教室直录播** entry opens the MSA classroom player. Camoufox
+observed the **教师流** and **PPT流** options in `/livingroom` for two
+authorized courses. Selecting **PPT流** changed the `<video>` source to a
+different 1920×1080 MP4. The media path matched the same lesson's
+`get-sub-info.data.video_list` entry with `type` 2 and `preview_url` in
+both courses. In the first course, the original source matched `type` 3
+and the default `data.playurl` entry. A bounded request to the PPT URL
+issued by the player returned 65,536 bytes with HTTP 206, `video/mp4`,
+and an MP4 file header.
 
-The separately observed legacy iClass player declares a digital projection
-HLS stream in `vgaStreamHlsUrl`. A retained segment of that stream supplied
-the projection PDF verification. Direct projection acquisition from SPOC
-needs a same-lesson declaration for that source from the classroom player.
-For a SPOC replay already containing the full-screen courseware, select
-`presentation.kind: "replay"` to derive the PDF from its published media.
+The retained cache contains 66 distinct published `get-sub-info`
+responses with one default MP4 each in `data.playurl`. Of these, 63 also
+declare PPT and teacher previews in `data.video_list`, one declares a
+teacher preview, and two omit the list. The corresponding named
+`segment_video_list` entries include `ppt_list` in 63 responses and
+`teacher_list` in 64. These counts are for response bodies.
+
+The player's side-panel **PPT** tab loads
+`/pptnote/v1/schedule/search-ppt` for the lesson and its `resource_guid`.
+In one course the response supplied 131 distinct images at
+`list[].content.pptimgurl` (parse `content` as JSON) with `created_sec`
+timestamps. A complete native JPEG was fetched with HTTP 200. These
+ordered images can be packed directly into a PDF or image-based PPTX.
+Selecting the tab leaves the video source in place.
+
+To save the screen recording, select **PPT流** in the video controls and
+save the MP4 requested by the player using its session-generated URL.
+Use the separately saved MP4 as `presentation.kind: "local"` in the export
+command. Online CLI acquisition currently downloads the default replay.
+For a default replay that itself records the screen, use
+`presentation.kind: "replay"`.
+
+Legacy iClass exposes a separate HLS source through `vgaStreamHlsUrl` in
+the response from `getStreamUrlByRpId`. A retained segment of that stream
+supplied the projection PDF verification. The current Camoufox session
+reached the old recording list, while the VGA download evidence comes
+from the retained capture.
 
 ## Offline subtitle export
 
