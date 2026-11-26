@@ -672,7 +672,8 @@ different 1920×1080 MP4. The media path matched the same lesson's
 both courses. In the first course, the original source matched `type` 3
 and the default `data.playurl` entry. A bounded request to the PPT URL
 issued by the player returned 65,536 bytes with HTTP 206, `video/mp4`,
-and an MP4 file header.
+and an MP4 file header. A separate range request to the exact query-free
+`preview_url` also returned 65,536 bytes with HTTP 206 and an MP4 header.
 
 The retained cache contains 66 distinct published `get-sub-info`
 responses with one default MP4 each in `data.playurl`. Of these, 63 also
@@ -689,12 +690,58 @@ timestamps. A complete native JPEG was fetched with HTTP 200. These
 ordered images can be packed directly into a PDF or image-based PPTX.
 Selecting the tab leaves the video source in place.
 
-To save the screen recording, select **PPT流** in the video controls and
-save the MP4 requested by the player using its session-generated URL.
-Use the separately saved MP4 as `presentation.kind: "local"` in the export
-command. Online CLI acquisition currently downloads the default replay.
-For a default replay that itself records the screen, use
-`presentation.kind: "replay"`.
+### Download the independent PPT video or native slide images
+
+For `buaa recordings media --online`, set `stream` to `"ppt"` to read the
+selected lesson's `type=2` preview. Omitting `stream` selects the default
+replay. Use `fetch: "full"` with an existing owner-controlled `0700`
+directory to retain the MP4 and its verification receipt. `fetch: "head"`
+returns a bounded prefix receipt. An absent PPT stream is reported as
+`ppt_stream_unavailable`.
+
+```json
+{
+  "authorized": true,
+  "selection": {"course_id":"7","sub_id":"42"},
+  "session_ref": "<stored session reference>",
+  "stream": "ppt",
+  "fetch": "full",
+  "private_dir": "/private/lesson-42"
+}
+```
+
+For `buaa recordings slides --online`, supply `authorized`, `selection`,
+`session_ref`, and `private_dir` as above. This command obtains the
+same lesson's `resource_guid`, reads the native slide index, and saves the
+original images and `native-slides/index.json` in a new child directory.
+The index records a relative filename, timestamp in milliseconds, MIME
+type, byte count and SHA-256 for each saved image. Images are ordered by
+native timestamp. Every saved image also has a private per-image receipt so
+its original timestamp and digest can be recovered if the process is stopped
+before the index is written. An empty native index is reported as
+`no_native_slides`. A download failure reports `partial` with the saved
+images and a `fallback_reason`. Choose a fresh private directory for another
+acquisition. On recovery, treat a per-image receipt as complete only if its
+image exists and matches the recorded length and digest.
+
+Both commands reuse the specified classroom session. They also accept an
+authorized classroom `cookie` over stdin in place of `session_ref`. Media
+and image requests to the resource host carry no classroom cookie.
+The browser observations cover a ranged read from a player-issued MP4 URL
+and a complete JPEG. The query-free MP4 read used the classroom referrer
+without a session cookie. Full downloads through the CLI against the live
+service still need verification.
+
+In `buaa recordings export --online` with `source.kind: "classroom"`,
+choose `presentation: {"kind":"classroom_ppt"}` to download the separate
+PPT MP4 and sample it into `slides.pdf`. The source's optional byte budget
+applies independently to each video. Choose
+`presentation: {"kind":"classroom_slides"}` to save the native images and
+make the PDF from their ordered pages. The PDF binds to the acquired image
+index and retains the originals alongside it. Both use the lesson and stored
+session in `source`. The export retains the primary replay and completed
+derivatives if a requested PPT source is unavailable. For a default replay
+that itself records the screen, use `presentation.kind: "replay"`.
 
 Legacy iClass exposes a separate HLS source through `vgaStreamHlsUrl` in
 the response from `getStreamUrlByRpId`. A retained segment of that stream

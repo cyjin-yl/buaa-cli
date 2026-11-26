@@ -70,6 +70,7 @@ fn service_error(error: buaa_cli::net::Error) -> CliError {
         // The selected lesson exists and bound, but the platform has not
         // finished publishing its replay; retryable, not an input error.
         "recording_unpublished" => ("recording_unpublished", 7),
+        "ppt_stream_unavailable" => ("ppt_stream_unavailable", 7),
         "unknown_outcome" => ("unknown_outcome", 9),
         "conflict" | "immutable_conflict" => ("conflict", 9),
         _ => ("unavailable", 7),
@@ -856,7 +857,7 @@ fn run() -> CliResult {
     match command {
         "help" | "--help" if args.len() <= 1 => emit(&json!({
             "schema_version": 1,
-            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read|plan [--online]", "coursegrading unsupported|probe-https|preview|status [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings export [--online]", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
+            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read|plan [--online]", "coursegrading unsupported|probe-https|preview|status [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings export [--online]", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings slides --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
             "online_sessions": ["judge session --online", "finance session --online", "agenda session --online"],
             "network_policy": {"default":"offline", "opt_in":NETWORK_OPT_IN, "campus_account_enabled":true, "automatic_authentication_retry":false,"public_official_directory_enabled":true},
             "help": "recordings subtitles export reads authorized caller-supplied normalized segments, srt/vtt format and absolute new output path from JSON stdin; it is offline and does not verify source, rights or native track association. timed-input reads [seconds]text lines from stdin; default output NDJSON; --raw explicitly opts into pipe-compatible text; --dry-run validates without waiting. 'recordings session --offline' with intent 'RESUME CLASSROOM AUTH' validates durable governor state without sending a request; 'recordings session diagnose --online' submits no credential. Authentication attempts are always admitted — no latch requires clearing; challenges and HTTP 401/403 are reported per request."
@@ -977,17 +978,27 @@ fn run() -> CliResult {
             2,
             "recordings session requires --offline to validate governor state or --online to run it".into(),
         )),
-        "recordings" if args.len() == 3 && args[1] == "media" && args[2] == "--online" => {
+        "recordings"
+            if args.len() == 3
+                && matches!(args[1].as_str(), "media" | "slides")
+                && args[2] == "--online" =>
+        {
             let mut input = read_input()?;
-            let output = buaa_cli::recordings::media::online(&input);
+            let output = if args[1] == "media" {
+                buaa_cli::recordings::media::online(&input)
+            } else {
+                buaa_cli::recordings::slides::online(&input)
+            };
             input.zeroize();
             emit(&output.map_err(service_error)?)
         }
-        "recordings" if args.len() == 2 && args[1] == "media" => Err((
-            "invalid_input",
-            2,
-            "recordings media requires --online with authorized JSON on stdin".into(),
-        )),
+        "recordings" if args.len() == 2 && matches!(args[1].as_str(), "media" | "slides") => {
+            Err((
+                "invalid_input",
+                2,
+                format!("recordings {} requires --online with authorized JSON on stdin", args[1]),
+            ))
+        }
         "recordings" if args.len() == 3 && args[1] == "subtitles" && args[2] == "export" => {
             let mut input = read_input()?;
             let output = buaa_cli::recordings::subtitles::export(&input);

@@ -2,12 +2,14 @@
 
 mod transcript;
 
+use super::{media, session::SessionCredentials, slides};
 use crate::{governor, net::Error};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read, Write};
@@ -67,6 +69,8 @@ enum Presentation {
         video_stream: u32,
     },
     Replay {},
+    ClassroomPpt {},
+    ClassroomSlides {},
 }
 
 #[derive(Serialize)]
@@ -200,6 +204,7 @@ fn parse(input: &str, online: bool) -> Result<Request, Error> {
         }
         Some(Presentation::Embedded { video_stream })
             if *video_stream < 32 && *video_stream != camera => {}
+        Some(Presentation::ClassroomPpt {} | Presentation::ClassroomSlides {}) if online => {}
         Some(Presentation::Replay {}) | None => {}
         _ => return Err(invalid()),
     }
@@ -401,24 +406,18 @@ fn run_child(command: &mut Command, dir: &File, max_seconds: u64) -> Result<(), 
     }
 }
 
-fn acquire_classroom(source: &Source, stage: &Stage) -> Result<(Original, Value), Error> {
-    let Source::Classroom {
-        course_id,
-        sub_id,
-        session_ref,
-        byte_budget,
-        ..
-    } = source
-    else {
-        return Err(invalid());
-    };
-    let input = json!({
-        "authorized":true,"selection":{"course_id":course_id,"sub_id":sub_id},
-        "session_ref":session_ref,"fetch":"full","byte_budget":byte_budget,"private_dir":stage.path
-    });
-    let acquisition = super::media::online(&input.to_string())?;
-    let media = &acquisition["media"]["bytes"];
-    let path = media["stored_path"]
+fn acquire_classroom(
+    selection: &media::Selection<'_>,
+    credentials: &SessionCredentials<'_>,
+    stream: media::Stream,
+    byte_budget: Option<u64>,
+    stage: &Stage,
+) -> Result<(Original, bool), Error> {
+    let acquisition = media::download_selected(
+        selection, credentials, stream, &stage.dir, &stage.path, byte_budget,
+    )?;
+    let bytes_receipt = &acquisition["media"]["bytes"];
+    let path = bytes_receipt["stored_path"]
         .as_str()
         .map(Path::new)
         .ok_or_else(unavailable)?;
@@ -431,17 +430,17 @@ fn acquire_classroom(source: &Source, stage: &Stage) -> Result<(Original, Value)
         .and_then(|part| part.strip_suffix(".mp4"));
     if path.parent() != Some(stage.path.as_path())
         || !name_digest.is_some_and(valid_sha256)
-        || media["complete_body"] != true
-        || media["media_bytes_verified"] != true
+        || bytes_receipt["complete_body"] != true
+        || bytes_receipt["media_bytes_verified"] != true
     {
         return Err(unavailable());
     }
-    let bytes = media["bytes_read"].as_u64().ok_or_else(unavailable)?;
+    let bytes = bytes_receipt["bytes_read"].as_u64().ok_or_else(unavailable)?;
     let file = governor::open_child(&stage.dir, name, libc::O_RDONLY).map_err(|_| unavailable())?;
     if checked_regular(&file, MAX_MEDIA)?.len() != bytes {
         return Err(unavailable());
     }
-    let sha256 = media["sha256"]
+    let sha256 = bytes_receipt["sha256"]
         .as_str()
         .filter(|digest| valid_sha256(digest))
         .ok_or_else(unavailable)?;
@@ -449,16 +448,19 @@ fn acquire_classroom(source: &Source, stage: &Stage) -> Result<(Original, Value)
         "{}.receipt.json",
         name.strip_suffix(".mp4").ok_or_else(unavailable)?
     );
-    super::media::verify_replay_receipt(&stage.dir, &receipt, name, bytes, sha256, MAX_MEDIA)?;
+    media::verify_replay_receipt(&stage.dir, &receipt, name, bytes, sha256, MAX_MEDIA)?;
     Ok((
         Original {
             file: name.to_owned(),
             bytes,
             sha256: sha256.to_owned(),
             receipt: Some(receipt),
-            basis: "classroom_declared_media",
+            basis: match stream {
+                media::Stream::Default => "classroom_declared_media",
+                media::Stream::Ppt => "classroom_declared_ppt",
+            },
         },
-        acquisition["network_access"].clone(),
+        acquisition["network_access"].as_bool().ok_or_else(unavailable)?,
     ))
 }
 
@@ -533,30 +535,92 @@ pub fn export(input: &str, online: bool) -> Result<Value, Error> {
         _ => None,
     };
     let stage = Stage::create(&request.output, &request.python)?;
-    let (original, network_access) = match local {
-        Some(file) => (
-            copy_original(file, &stage.dir, "recording.mp4")?,
-            json!(false),
-        ),
-        None => acquire_classroom(&request.source, &stage)?,
+    let classroom = match &request.source {
+        Source::Classroom {
+            course_id,
+            sub_id,
+            session_ref,
+            byte_budget,
+            ..
+        } => Some((
+            media::Selection {
+                course_id: Cow::Borrowed(course_id),
+                sub_id: Cow::Borrowed(sub_id),
+                tenant_code: None,
+            },
+            SessionCredentials::load(None, Some(session_ref))?,
+            *byte_budget,
+        )),
+        Source::Local { .. } => None,
     };
+    let (original, mut network_access) = match local {
+        Some(file) => (copy_original(file, &stage.dir, "recording.mp4")?, false),
+        None => {
+            let (selection, credentials, budget) = classroom.as_ref().ok_or_else(invalid)?;
+            acquire_classroom(selection, credentials, media::Stream::Default, *budget, &stage)?
+        }
+    };
+    let mut presentation_failure = None;
     let (projection, screen_original) = match screen {
         Some((file, name, video_stream)) => (
             json!({"file":name,"video_stream":video_stream}),
             Some(copy_original(file, &stage.dir, name)?),
         ),
-        None => (
-            match &request.presentation {
-                Some(Presentation::Embedded { video_stream }) => {
-                    json!({"file":original.file,"video_stream":video_stream})
+        None => match &request.presentation {
+            Some(Presentation::Embedded { video_stream }) => (
+                json!({"file":original.file,"video_stream":video_stream}),
+                None,
+            ),
+            Some(Presentation::Replay {}) => (
+                json!({"file":original.file,"video_stream":camera,"same_replay_track":true}),
+                None,
+            ),
+            Some(Presentation::ClassroomPpt {}) => {
+                let (selection, credentials, budget) = classroom.as_ref().ok_or_else(invalid)?;
+                match acquire_classroom(selection, credentials, media::Stream::Ppt, *budget, &stage)
+                {
+                    Ok((screen, accessed)) => {
+                        network_access |= accessed;
+                        if screen.file == original.file {
+                            presentation_failure = Some("ppt_stream_is_default_replay".to_owned());
+                            (Value::Null, None)
+                        } else {
+                            (json!({"file":screen.file,"video_stream":0}), Some(screen))
+                        }
+                    }
+                    Err(error) => {
+                        presentation_failure = Some(error.code.to_owned());
+                        (Value::Null, None)
+                    }
                 }
-                Some(Presentation::Replay {}) => {
-                    json!({"file":original.file,"video_stream":camera,"same_replay_track":true})
+            }
+            Some(Presentation::ClassroomSlides {}) => {
+                let (selection, credentials, _) = classroom.as_ref().ok_or_else(invalid)?;
+                match slides::acquire(selection, credentials, &stage.dir) {
+                    Ok(acquisition) => {
+                        let receipt = acquisition.receipt;
+                        network_access |= receipt["network_access"] == true;
+                        presentation_failure =
+                            receipt["fallback_reason"].as_str().map(str::to_owned);
+                        let have_slides = receipt["slides"]
+                            .as_array()
+                            .is_some_and(|rows| !rows.is_empty());
+                        let projection = match (receipt["manifest"].as_str(), acquisition.manifest_sha256) {
+                            (Some(manifest), Some(digest)) if have_slides => {
+                                json!({"native_slides":manifest,"index_sha256":digest})
+                            }
+                            _ => Value::Null,
+                        };
+                        (projection, None)
+                    }
+                    Err(error) => {
+                        presentation_failure = Some(error.code.to_owned());
+                        (Value::Null, None)
+                    }
                 }
-                _ => Value::Null,
-            },
-            None,
-        ),
+            }
+            _ => (Value::Null, None),
+        },
     };
     let mut media =
         derive(&request, &stage, &original, camera, projection.clone()).unwrap_or_else(|_| {
@@ -567,6 +631,11 @@ pub fn export(input: &str, online: bool) -> Result<Value, Error> {
                 failures: vec![json!({"stage":"media","reason":"media_derivation_failed"})],
             }
         });
+    if let Some(reason) = presentation_failure {
+        media
+            .failures
+            .push(json!({"stage":"presentation","reason":reason}));
+    }
     let audio_identity = if let Some(audio) = &mut media.audio {
         match bind_audio(&stage.dir, audio) {
             Ok((sha256, samples)) => {
@@ -640,7 +709,11 @@ pub fn schema() -> Value {
     let path = json!({"type":"string","pattern":"^/","maxLength":4096});
     let video = json!({"type":"integer","minimum":0,"maximum":31,"default":0});
     json!({
-        "input":{"type":"object","additionalProperties":false,
+        "input":{"type":"object","additionalProperties":false,"allOf":[{
+            "if":{"type":"object","required":["presentation"],"properties":{"presentation":{
+                "type":"object","required":["kind"],"properties":{"kind":{"enum":["classroom_ppt","classroom_slides"]}}}}},
+            "then":{"type":"object","properties":{"source":{"type":"object","properties":{"kind":{"const":"classroom"}}}}}
+        }],
             "required":["authorized","output","python","source","transcript"],"properties":{
             "authorized":{"const":true},"output":path,"python":path,
             "frame_interval_seconds":{"type":"integer","minimum":1,"maximum":3600,"default":60},
@@ -658,7 +731,13 @@ pub fn schema() -> Value {
                  "properties":{"kind":{"const":"embedded"},"video_stream":video}},
                 {"type":"object","additionalProperties":false,"required":["kind"],
                  "properties":{"kind":{"const":"replay"}},
-                 "description":"Select the primary replay video as projection. Use when the replay itself is a screen recording."}]},
+                 "description":"Select the primary replay video as projection. Use when the replay itself is a screen recording."},
+                {"type":"object","additionalProperties":false,"required":["kind"],
+                 "properties":{"kind":{"const":"classroom_ppt"}},
+                 "description":"Download the selected lesson's independent native PPT video and sample it for the slide PDF."},
+                {"type":"object","additionalProperties":false,"required":["kind"],
+                 "properties":{"kind":{"const":"classroom_slides"}},
+                 "description":"Download the selected lesson's native PPT images and create a PDF in native timestamp order."}]},
             "transcript":{"oneOf":[
                 {"type":"object","additionalProperties":false,"required":["kind","segments"],
                  "properties":{"kind":{"const":"segments"},"segments":{"type":"array","minItems":1,"maxItems":20000,

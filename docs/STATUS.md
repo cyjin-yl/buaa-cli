@@ -1989,8 +1989,15 @@ rendered all pages and their pixels were compared with the selected JPEGs.
 A separate two-video-track fixture checked stable page changes, a transient
 flash, and pointer motion. Other offline checks covered inserted silence and
 preservation of literal transcript text when SRT export refused it. The
-online command reuses the existing classroom download. The operator selects
-the projection file or video track explicitly. [Lesson export](RECORDINGS.md#lesson-replay-export)
+online command reuses the existing classroom download. It can also acquire
+the lesson's independent PPT MP4 or its timestamped native slide images and
+use them to produce the PDF. Each source is available as a stand-alone
+download through `recordings media --online` with `stream: "ppt"` or
+`recordings slides --online`. Forty-three focused Rust and CLI tests passed.
+Ghostscript rendered and matched the three native PDF pages from the offline
+fixture. The live query-free PPT URL returned a 65,536-byte MP4 prefix.
+Full live CLI acquisition of the MP4 and native slide deck remains unverified.
+[Lesson export](RECORDINGS.md#lesson-replay-export)
 
 ### Native subtitle online read blocked (2026-10-30)
 

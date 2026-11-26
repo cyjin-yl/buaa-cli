@@ -8,6 +8,7 @@ mod model;
 mod provenance;
 pub mod replay;
 pub mod session;
+pub mod slides;
 pub mod subtitle_export;
 pub mod subtitles;
 #[cfg(test)]
@@ -219,6 +220,7 @@ pub fn schema() -> Value {
     output["replay"] = replay::schema();
     output["session"] = session::schema();
     output["media"] = media::schema();
+    output["slides"] = slides::schema();
     output
 }
 

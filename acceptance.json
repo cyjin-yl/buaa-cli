@@ -4658,6 +4658,8 @@
           "limits": "This proves the current lesson's declared recording is retrievable and byte-verified. Media rights, remote-origin proof beyond the platform declaration, native-track association and rendered subtitle synchronization remain unverified."
         },
         "command": "buaa recordings media --online",
+        "native_ppt_selection": "An explicit stream=ppt binds the unique type-2 preview in the selected lesson and uses the existing MP4 transfer and receipt. Camoufox matched that preview path and retrieved a 65,536-byte prefix from the player-issued PPT URL. A separate cookie-free ranged read from the exact query-free preview_url returned HTTP 206 and the first 65,536 bytes of a video/mp4 body with an MP4 file header. Full live downloading through stream=ppt remains unverified.",
+        "native_ppt_offline_proof": "Twenty-six focused media tests passed, including exact lesson and role binding, credential-free resource requests, and complete MP4 transfer and receipts. An isolated CLI run with retained synthetic MP4 bytes verified distinct original receipts for the PPT and default roles, explicit refusal when the PPT stream is absent, and refusal of an escaped authentication cookie in lesson metadata.",
         "implementation": [
           "src/recordings/media.rs",
           "src/recordings/session.rs",
@@ -4715,8 +4717,24 @@
         "same_replay_projection_proof": "A 24-second local screen recording remuxed from the retained legacy VGA source was exported with presentation.kind replay. The bundle held one MP4, and Ghostscript rendered all four PDF pages for comparison to the matching JPEGs. The full recording_export_cli integration file passed three tests, including rejection of extra replay fields. The dual-track fixture still selected its separate video stream and produced pages at 0 and 8 seconds.",
         "spoc_projection_source": "In two authorized MSA livingroom replays, Camoufox selected the PPT stream and observed a different MP4 path matching the same lesson's get-sub-info data.video_list entry with type 2. The other entry had type 3 and matched the initial teacher source in the first course. A bounded request returned a 65,536-byte MP4 prefix with HTTP 206. Of 66 distinct published cached get-sub-info bodies with one default MP4 in playurl, 63 also declare PPT and teacher previews, one declares a teacher preview, and two omit the list. Legacy iClass separately declares vgaStreamHlsUrl, which supplied the retained VGA sample.",
         "spoc_native_slide_source": "The MSA replay PPT sidebar has its own search-ppt response bound to the lesson's resource_guid. One response supplied 131 distinct timestamped pptimgurl entries, one of which was fetched as a complete JPEG with HTTP 200. Selecting the tab left the active video source in place.",
-        "online_boundary": "Online primary acquisition reuses the complete, governed default classroom media download and an operator-supplied stored session. To use a separate native PPT video, supply its saved MP4 as presentation.kind local. Select presentation.kind replay when the default replay itself records the screen. Direct CLI selection of a native PPT role and export of native slide images are unimplemented.",
+        "online_boundary": "Online primary acquisition reuses the complete, governed default classroom media download and an operator-supplied stored session. The same selected lesson supplies an independent type-2 MP4 with presentation.kind classroom_ppt, or the source images and their timestamp index with presentation.kind classroom_slides. Download failures preserve completed export stages and report a partial result. Separate local and embedded inputs and explicit replay reuse remain available.",
+        "native_slide_export_offline_proof": "Five CLI integration tests passed. Ajv accepted both classroom presentation choices for the matching source and mode. Ghostscript rendered three native pages and two embedded-video pages in expected order, and the pixels matched the expected images, including transparent PNG compositing. Changing only a native timestamp in the acquired index withheld the PDF and preserved unrelated outputs.",
         "privacy": "Originals, timed text and frames stay in the operator's private directory. Stdout and export.json omit credentials, remote URLs, text content and absolute paths. Online acquisition also keeps the existing private media receipt with the original."
+      }
+    },
+    {
+      "id": "recordings-slides",
+      "title": "Governed classroom native PPT image download",
+      "status": "implemented-offline",
+      "parent_items": ["recordings", "recordings-export"],
+      "acceptance": "Use the classroom session and the selected lesson's resource_guid to download the ordered native PPT images into owner-only storage. Retain the original bytes and an index of timestamps, content types, lengths and digests. Report an empty native index or partial acquisition explicitly.",
+      "sources": ["docs/RECORDINGS.md#download-the-independent-ppt-video-or-native-slide-images"],
+      "evidence": {
+        "command": "buaa recordings slides --online",
+        "source_observation": "One authorized MSA replay returned 131 distinct native slide image URLs and timestamps. Camoufox bound the search-ppt request to the selected lesson and its resource_guid. A complete original JPEG was fetched from the reviewed resource host without a classroom cookie.",
+        "offline_proof": "Eleven focused slide tests and one classroom route test passed. Loopback HTTP fixtures verified exact original image bytes, durable per-image receipts, ordered timestamps and preservation of completed images after failure. In a network-isolated CLI run, an empty admitted deck produced no_native_slides, mismatched lesson data produced a partial index, an existing destination was preserved, and credential echoes in ETag and decoded image URLs were withheld.",
+        "remaining": "Full acquisition of a live lesson's native slide deck through the CLI remains unverified.",
+        "privacy": "Original images and their index remain in the selected private directory. The image result does not include credentials or source URLs."
       }
     },
     {

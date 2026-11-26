@@ -11,17 +11,16 @@ use crate::net::{
     valid_session_cookie,
 };
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
-use reqwest::Method;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
@@ -29,6 +28,7 @@ use super::session::{SessionCredentials, http_client};
 
 const SUB_INFO_PATH: &str = "/courseapi/v3/portal-home-setting/get-sub-info";
 const SUB_DETAIL_PATH: &str = "/courseapi/v3/multi-search/get-sub-detail";
+const PPT_REFERER: &str = "https://classroom.msa.buaa.edu.cn/";
 /// The reviewed recording-resource host the platform declares.
 const MEDIA_HOST: &str = "resource.msa.buaa.edu.cn";
 const MAX_INPUT: usize = 32 * 1024;
@@ -71,6 +71,13 @@ fn source_layout() -> Error {
     Error::new(
         "invalid_input",
         "Classroom recording source layout is unsupported.",
+    )
+}
+
+fn ppt_stream_unavailable() -> Error {
+    Error::new(
+        "ppt_stream_unavailable",
+        "The selected classroom lesson has no declared PPT video stream.",
     )
 }
 
@@ -120,13 +127,73 @@ fn body_incomplete() -> Error {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selection<'a> {
+pub(super) struct Selection<'a> {
     #[serde(borrow)]
-    course_id: Cow<'a, str>,
+    pub(super) course_id: Cow<'a, str>,
     #[serde(borrow)]
-    sub_id: Cow<'a, str>,
+    pub(super) sub_id: Cow<'a, str>,
     #[serde(borrow, default)]
-    tenant_code: Option<Cow<'a, str>>,
+    pub(super) tenant_code: Option<Cow<'a, str>>,
+}
+
+impl Selection<'_> {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        if decimal_id(&self.course_id).is_none()
+            || decimal_id(&self.sub_id).is_none()
+            || self
+                .tenant_code
+                .as_deref()
+                .is_some_and(|tenant| tenant != "21")
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Stream {
+    #[default]
+    Default,
+    Ppt,
+}
+
+impl<'de> Deserialize<'de> for Stream {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StreamName;
+
+        impl serde::de::Visitor<'_> for StreamName {
+            type Value = Stream;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a recording stream name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Stream, E> {
+                match name {
+                    "default" => Ok(Stream::Default),
+                    "ppt" => Ok(Stream::Ppt),
+                    _ => Err(E::custom("unknown recording stream")),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(StreamName)
+    }
+}
+
+impl Stream {
+    /// The default replay is declared separately by get-sub-detail.
+    fn lesson_declaration(
+        self,
+        data: &Map<String, Value>,
+    ) -> Result<Option<MediaDeclaration>, Error> {
+        match self {
+            Self::Default => Ok(None),
+            Self::Ppt => ppt_declaration(data).map(Some),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,8 +214,10 @@ struct NativeTrack {
 struct Input<'a> {
     #[serde(default)]
     authorized: bool,
-    #[serde(borrow, default)]
+    #[serde(borrow, default, deserialize_with = "selection_object")]
     selection: Option<Selection<'a>>,
+    #[serde(default)]
+    stream: Stream,
     #[serde(borrow, default)]
     cookie: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -163,9 +232,31 @@ struct Input<'a> {
     private_dir: Option<Cow<'a, str>>,
 }
 
+fn selection_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Selection<'de>>, D::Error> {
+    crate::timetable::deserialize_object(deserializer).map(Some)
+}
+
+fn parse_input(input: &str) -> Result<Input<'_>, Error> {
+    if input.len() > MAX_INPUT {
+        return Err(invalid());
+    }
+    let mut decoder = serde_json::Deserializer::from_str(input);
+    let request = crate::timetable::deserialize_object(&mut decoder).map_err(|_| invalid())?;
+    decoder.end().map_err(|_| invalid())?;
+    Ok(request)
+}
+
 struct PrivateTarget {
     directory: File,
     display: PathBuf,
+}
+
+impl PrivateTarget {
+    fn destination(&self) -> (&File, &Path) {
+        (&self.directory, &self.display)
+    }
 }
 
 struct Preflight {
@@ -214,15 +305,7 @@ fn preflight(request: &Input<'_>) -> Result<Preflight, Error> {
     if !request.authorized {
         return Err(denied());
     }
-    let selection = request.selection.as_ref().ok_or_else(invalid)?;
-    if decimal_id(&selection.course_id).is_none() || decimal_id(&selection.sub_id).is_none() {
-        return Err(invalid());
-    }
-    if let Some(tenant) = selection.tenant_code.as_deref()
-        && tenant != "21"
-    {
-        return Err(invalid());
-    }
+    request.selection.as_ref().ok_or_else(invalid)?.validate()?;
     if let Some(track) = request.native_track.as_ref() {
         if track.segments == 0 {
             return Err(invalid());
@@ -266,20 +349,15 @@ fn preflight(request: &Input<'_>) -> Result<Preflight, Error> {
         "full" => "full",
         _ => return Err(invalid()),
     };
-    let max_budget = if mode == "head" {
-        MAX_RANGE_BYTES
+    let budget = if mode == "full" {
+        full_budget(request.byte_budget)?
     } else {
-        MAX_FULL_BUDGET
+        let budget = request.byte_budget.unwrap_or(DEFAULT_RANGE_BYTES);
+        if budget == 0 || budget > MAX_RANGE_BYTES {
+            return Err(invalid());
+        }
+        budget
     };
-    let default_budget = if mode == "head" {
-        DEFAULT_RANGE_BYTES
-    } else {
-        DEFAULT_FULL_BUDGET
-    };
-    let budget = request.byte_budget.unwrap_or(default_budget);
-    if budget == 0 || budget > max_budget {
-        return Err(invalid());
-    }
 
     // Validate every private path before reading a stored session or opening a
     // network client.  The returned descriptor remains the authority for all
@@ -307,6 +385,14 @@ fn preflight(request: &Input<'_>) -> Result<Preflight, Error> {
         budget,
         private,
     })
+}
+
+fn full_budget(requested: Option<u64>) -> Result<u64, Error> {
+    let budget = requested.unwrap_or(DEFAULT_FULL_BUDGET);
+    if budget == 0 || budget > MAX_FULL_BUDGET {
+        return Err(invalid());
+    }
+    Ok(budget)
 }
 
 fn value_id(value: &Value) -> Option<u64> {
@@ -351,18 +437,29 @@ fn process_source<T>(
     if !crate::net::classroom_json_mime(response.headers.get("content-type").map(String::as_str)) {
         return Err(rejected());
     }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| rejected())?;
+    // A repeated member can shadow the lesson identity, a stream role, or its
+    // URL before binding. Parse without discarding either occurrence.
+    let value: crate::timetable::PrivateValue = match serde_json::from_slice(&response.body) {
+        Ok(value) => value,
+        Err(error) if error.is_data() => return Err(source_layout()),
+        Err(_) => return Err(rejected()),
+    };
     if value.get("code").and_then(Value::as_i64) != Some(0) {
         return Err(rejected());
     }
     match validate(&value) {
-        Err(error) if error.code == "source_binding" => Err(error),
+        Err(error) if matches!(error.code, "source_binding" | "sensitive_response_withheld") => {
+            Err(error)
+        }
         result => Ok(result),
     }
 }
 
 /// Validate the flat lesson response and bind all selected identity fields.
-fn lesson_facts(value: &Value, selection: &Selection<'_>) -> Result<Value, Error> {
+fn lesson_data<'a>(
+    value: &'a Value,
+    selection: &Selection<'_>,
+) -> Result<&'a Map<String, Value>, Error> {
     let data = value
         .get("data")
         .and_then(Value::as_object)
@@ -387,19 +484,67 @@ fn lesson_facts(value: &Value, selection: &Selection<'_>) -> Result<Value, Error
     {
         return Err(source_binding());
     }
-    let fact = |name: &str| data.get(name).cloned().unwrap_or(Value::Null);
-    Ok(json!({
-        "course_id":fact("course_id"),
-        "sub_id":fact("sub_id"),
-        "tenant_code":fact("tenant_code"),
-        "resource_guid":fact("resource_guid"),
-        "resource_id":fact("resource_id"),
-        "sub_type":fact("sub_type"),
-        "sub_status":fact("sub_status"),
-        "start_at":fact("start_at"),
-        "end_at":fact("end_at"),
-        "duration":fact("duration"),
-    }))
+    Ok(data)
+}
+
+fn lesson_facts(data: &Map<String, Value>) -> Value {
+    json!({
+        "course_id":data.get("course_id"),
+        "sub_id":data.get("sub_id"),
+        "tenant_code":data.get("tenant_code"),
+        "resource_guid":data.get("resource_guid"),
+        "resource_id":data.get("resource_id"),
+        "sub_type":data.get("sub_type"),
+        "sub_status":data.get("sub_status"),
+        "start_at":data.get("start_at"),
+        "end_at":data.get("end_at"),
+        "duration":data.get("duration"),
+    })
+}
+
+fn get_source<T>(
+    url: &Url,
+    credentials: &SessionCredentials<'_>,
+    consume: impl FnOnce(&SourceResponse, &Value) -> Result<T, Error>,
+) -> Result<T, Error> {
+    credentials.with_header(url, |cookie, expires| {
+        let classroom = ClassroomClient::open(CacheMode::PreferCache, cookie, expires)?;
+        classroom.get_source(url, |response| {
+            if credentials.source_contains_secret(response, cookie) {
+                return Err(credential_echo());
+            }
+            process_source(response, url.as_str(), |value| {
+                if credentials.json_contains_secret(value, cookie) {
+                    return Err(credential_echo());
+                }
+                consume(response, value)
+            })
+        })
+    })?
+}
+
+fn credential_echo() -> Error {
+    Error::new("sensitive_response_withheld", "The classroom source echoes a session credential.")
+}
+
+pub(super) fn get_lesson<T>(
+    selection: &Selection<'_>,
+    credentials: &SessionCredentials<'_>,
+    consume: impl FnOnce(&SourceResponse, &Map<String, Value>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    selection.validate()?;
+    let mut url = Url::parse(CLASSROOM_ORIGIN).map_err(|_| invalid())?;
+    url.set_path(SUB_INFO_PATH);
+    url.query_pairs_mut()
+        .append_pair("course_id", &selection.course_id)
+        .append_pair("sub_id", &selection.sub_id)
+        .append_pair(
+            "tenant_code",
+            selection.tenant_code.as_deref().unwrap_or("21"),
+        );
+    get_source(&url, credentials, |response, value| {
+        consume(response, lesson_data(value, selection)?)
+    })
 }
 
 fn positive_value(value: Option<&Value>) -> Option<u64> {
@@ -411,10 +556,77 @@ fn positive_value(value: Option<&Value>) -> Option<u64> {
 }
 
 struct MediaDeclaration {
-    declared_url: String,
     url: Url,
     duration_seconds: u64,
-    scheme_upgraded: bool,
+    declared_http_url: Option<String>,
+}
+
+impl MediaDeclaration {
+    fn new(declared_url: &str, duration_seconds: u64) -> Result<Self, Error> {
+        let (url, scheme_upgraded) = admitted_media_url(declared_url).map_err(|_| source_layout())?;
+        Ok(Self {
+            url,
+            duration_seconds,
+            declared_http_url: scheme_upgraded.then(|| declared_url.to_owned()),
+        })
+    }
+
+    fn declared_url(&self) -> &str {
+        self.declared_http_url.as_deref().unwrap_or(self.url.as_str())
+    }
+}
+
+fn unique_ppt_entry<'a>(entries: impl Iterator<Item = &'a Value>) -> Result<&'a Value, Error> {
+    let mut selected = None;
+    for entry in entries {
+        let role = entry
+            .get("type")
+            .and_then(value_id)
+            .ok_or_else(source_layout)?;
+        if role == 2 && selected.replace(entry).is_some() {
+            return Err(source_layout());
+        }
+    }
+    selected.ok_or_else(ppt_stream_unavailable)
+}
+
+fn ppt_declaration(data: &Map<String, Value>) -> Result<MediaDeclaration, Error> {
+    match data.get("video_list") {
+        None | Some(Value::Null) => Err(ppt_stream_unavailable()),
+        Some(Value::Array(entries)) => ppt_from_entries(|| entries.iter()),
+        Some(Value::Object(entries)) => ppt_from_entries(|| entries.values()),
+        _ => Err(source_layout()),
+    }
+}
+
+fn ppt_from_entries<'a, I>(entries: impl Fn() -> I) -> Result<MediaDeclaration, Error>
+where
+    I: Iterator<Item = &'a Value>,
+{
+    let entry = unique_ppt_entry(entries())?;
+    let declared_url = entry
+        .get("preview_url")
+        .and_then(Value::as_str)
+        .filter(|url| url.ends_with(".mp4"))
+        .ok_or_else(source_layout)?;
+    let duration = entry
+        .get("duration")
+        .and_then(value_id)
+        .ok_or_else(source_layout)?;
+    let declaration = MediaDeclaration::new(declared_url, duration)?;
+    // A teacher preview may occur on either side of the PPT in either list
+    // shape. Compare the HTTPS resources that would actually be fetched.
+    for teacher in entries().filter(|entry| entry.get("type").and_then(value_id) == Some(3)) {
+        let Some(preview) = teacher.get("preview_url").filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let preview = preview.as_str().ok_or_else(source_layout)?;
+        let (url, _) = admitted_media_url(preview).map_err(|_| source_layout())?;
+        if url == declaration.url {
+            return Err(source_layout());
+        }
+    }
+    Ok(declaration)
 }
 
 /// `lesson_sub_status` is the lifecycle state already bound from
@@ -467,9 +679,6 @@ fn playback_facts(
         .and_then(Value::as_str)
         .filter(|url| !url.is_empty() && url.len() <= MAX_URL)
         .ok_or_else(source_layout)?;
-    // URL admission deliberately happens in this source callback, before the
-    // source response is retained and before any media request is possible.
-    let (url, scheme_upgraded) = admitted_media_url(declared_url).map_err(|_| source_layout())?;
     let duration_seconds = positive_value(
         content
             .get("save_playback")
@@ -477,12 +686,7 @@ fn playback_facts(
             .and_then(|save| save.get("contents_duration")),
     )
     .ok_or_else(source_layout)?;
-    Ok(MediaDeclaration {
-        declared_url: declared_url.to_string(),
-        url,
-        duration_seconds,
-        scheme_upgraded,
-    })
+    MediaDeclaration::new(declared_url, duration_seconds)
 }
 
 /// The media URL is admitted only when it is the exact URL the platform
@@ -640,7 +844,7 @@ fn decimal_header(value: Option<&str>) -> Result<u64, Error> {
     value.parse::<u64>().map_err(|_| media_invalid())
 }
 
-fn content_length(response: &reqwest::blocking::Response) -> Result<u64, Error> {
+pub(super) fn content_length(response: &Response) -> Result<u64, Error> {
     let values = response.headers().get_all(reqwest::header::CONTENT_LENGTH);
     let mut values = values.iter();
     let first = values.next().ok_or_else(media_invalid)?;
@@ -657,7 +861,7 @@ fn content_length(response: &reqwest::blocking::Response) -> Result<u64, Error> 
     Ok(length)
 }
 
-fn has_transfer_encoding(response: &reqwest::blocking::Response) -> Result<bool, Error> {
+pub(super) fn has_transfer_encoding(response: &Response) -> Result<bool, Error> {
     for value in response
         .headers()
         .get_all(reqwest::header::TRANSFER_ENCODING)
@@ -695,7 +899,7 @@ fn parse_content_range(value: Option<&str>) -> Option<(u64, u64, u64)> {
     Some((first.parse().ok()?, last.parse().ok()?, total.parse().ok()?))
 }
 
-fn identity_encoding(response: &reqwest::blocking::Response) -> Result<bool, Error> {
+pub(super) fn identity_encoding(response: &Response) -> Result<bool, Error> {
     for value in response
         .headers()
         .get_all(reqwest::header::CONTENT_ENCODING)
@@ -865,10 +1069,14 @@ fn read_verified_file(file: &mut File, expected: u64) -> Result<(String, Vec<u8>
     Ok((format!("{:x}", hash.finalize()), prefix))
 }
 
-fn cached_media(target: &PrivateTarget, url: &Url, budget: u64) -> Result<Option<Value>, Error> {
+fn cached_media(
+    (directory, display): (&File, &Path),
+    url: &Url,
+    budget: u64,
+) -> Result<Option<Value>, Error> {
     let (media_name, receipt_name) = storage_names(url);
-    let media = open_existing(&target.directory, &media_name)?;
-    let receipt = open_existing(&target.directory, &receipt_name)?;
+    let media = open_existing(directory, &media_name)?;
+    let receipt = open_existing(directory, &receipt_name)?;
     let (mut media, receipt) = match (media, receipt) {
         (Some(media), Some(receipt)) => (media, receipt),
         (media, receipt) => {
@@ -887,7 +1095,7 @@ fn cached_media(target: &PrivateTarget, url: &Url, budget: u64) -> Result<Option
     if digest != receipt.sha256 {
         return Err(unavailable());
     }
-    let stored_path = target.display.join(&media_name);
+    let stored_path = display.join(&media_name);
     Ok(Some(json!({
         "mode":"full_body",
         "cache_reused":true,
@@ -985,7 +1193,7 @@ fn publish_staging(directory: &File, staging: &StagingFile, final_name: &str) ->
 
 fn stream_full_response(
     response: reqwest::blocking::Response,
-    target: &PrivateTarget,
+    (directory, display): (&File, &Path),
     url: &Url,
     budget: u64,
     content_type: String,
@@ -998,7 +1206,7 @@ fn stream_full_response(
         return Err(body_too_large());
     }
     let (media_name, receipt_name) = storage_names(url);
-    let mut staging = create_staging(&target.directory, "media")?;
+    let mut staging = create_staging(directory, "media")?;
     let limit = declared_length.checked_add(1).ok_or_else(body_too_large)?;
     let mut limited = response.take(limit);
     let mut buffer = vec![0_u8; MEDIA_CHUNK];
@@ -1056,7 +1264,7 @@ fn stream_full_response(
     if receipt_bytes.len() as u64 > MAX_RECEIPT_BYTES {
         return Err(unavailable());
     }
-    let mut receipt_staging = create_staging(&target.directory, "receipt")?;
+    let mut receipt_staging = create_staging(directory, "receipt")?;
     receipt_staging
         .file
         .write_all(&receipt_bytes)
@@ -1066,14 +1274,14 @@ fn stream_full_response(
     // Publish the receipt first.  A crash can then leave only an orphan
     // receipt (which cache admission rejects), never a media-looking final
     // file without its complete receipt.
-    publish_staging(&target.directory, &receipt_staging, &receipt_name)?;
-    if let Err(error) = publish_staging(&target.directory, &staging, &media_name) {
-        let _ = unlink_named(&target.directory, &receipt_name);
-        let _ = target.directory.sync_all();
+    publish_staging(directory, &receipt_staging, &receipt_name)?;
+    if let Err(error) = publish_staging(directory, &staging, &media_name) {
+        let _ = unlink_named(directory, &receipt_name);
+        let _ = directory.sync_all();
         return Err(error);
     }
-    target.directory.sync_all().map_err(|_| unavailable())?;
-    let stored_path = target.display.join(&media_name);
+    directory.sync_all().map_err(|_| unavailable())?;
+    let stored_path = display.join(&media_name);
     Ok(json!({
         "mode":"full_body",
         "cache_reused":false,
@@ -1093,11 +1301,11 @@ fn stream_full_response(
 /// the response has been consumed or cancelled and a full verified copy plus
 /// receipt has been durably published.
 fn read_media(
-    client: &Client,
     url: &Url,
+    stream: Stream,
     mode: &str,
     budget: u64,
-    private: Option<&PrivateTarget>,
+    private: Option<(&File, &Path)>,
 ) -> Result<Value, Error> {
     if mode == "full" {
         let target = private.ok_or_else(invalid)?;
@@ -1106,36 +1314,129 @@ fn read_media(
         }
     }
 
+    // Only a cache miss needs a cookie-free client for the resource host.
+    let client = http_client()?;
     let governor = Governor::open().map_err(|_| unavailable())?;
-    download_media(client, &governor, url, mode, budget, private)
+    download_media(&client, &governor, url, stream, mode, budget, private)
 }
 
 fn download_media(
     client: &Client,
     governor: &Governor,
     url: &Url,
+    stream: Stream,
     mode: &str,
     budget: u64,
-    private: Option<&PrivateTarget>,
+    private: Option<(&File, &Path)>,
 ) -> Result<Value, Error> {
+    let mut request = client
+        .get(url.clone())
+        .header(reqwest::header::ACCEPT, "video/mp4,application/octet-stream")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if matches!(stream, Stream::Ppt) {
+        request = request.header(reqwest::header::REFERER, PPT_REFERER);
+    }
+    if mode == "head" {
+        let last = budget.checked_sub(1).ok_or_else(invalid)?;
+        request = request.header(reqwest::header::RANGE, format!("bytes=0-{last}"));
+    }
+    read_resource(governor, request, || {}, |response| {
+        if mode == "head" {
+            return read_prefix(response, budget);
+        }
+        if response.status().as_u16() != 200
+            || response.headers().contains_key(reqwest::header::CONTENT_RANGE)
+        {
+            return Err(unavailable());
+        }
+        if !identity_encoding(&response)? || has_transfer_encoding(&response)? {
+            return Err(media_invalid());
+        }
+        let (content_type, _) = media_content_type(&response)?;
+        let declared_length = content_length(&response)?;
+        stream_full_response(
+            response,
+            private.ok_or_else(invalid)?,
+            url,
+            budget,
+            content_type,
+            declared_length,
+        )
+    })
+}
+
+fn read_prefix(response: Response, budget: u64) -> Result<Value, Error> {
+    // Reject an ignored or differently bounded range before reading its body.
+    if response.status().as_u16() != 206 {
+        return Err(unavailable());
+    }
+    let mut ranges = response
+        .headers()
+        .get_all(reqwest::header::CONTENT_RANGE)
+        .iter()
+        .map(|value| parse_content_range(value.to_str().ok()));
+    let (first, last, total) = ranges
+        .next()
+        .flatten()
+        .filter(|first| ranges.all(|value| value == Some(*first)))
+        .ok_or_else(media_invalid)?;
+    if first != 0 || last.checked_add(1) != Some(budget) || last >= total {
+        return Err(media_invalid());
+    }
+    if has_transfer_encoding(&response)? {
+        return Err(media_invalid());
+    }
+    let response_length = content_length(&response)?;
+    if response_length != budget {
+        return Err(media_invalid());
+    }
+    let (content_type, _) = media_content_type(&response)?;
+    if !identity_encoding(&response)? {
+        return Err(media_invalid());
+    }
+    let limit = budget.checked_add(1).ok_or_else(body_too_large)?;
+    let mut body = Vec::with_capacity(usize::try_from(limit).map_err(|_| body_too_large())?);
+    response
+        .take(limit)
+        .read_to_end(&mut body)
+        .map_err(|_| unavailable())?;
+    if body.len() as u64 != budget {
+        return Err(if body.len() as u64 > budget {
+            body_too_large()
+        } else {
+            body_incomplete()
+        });
+    }
+    let digest = format!("{:x}", Sha256::digest(&body));
+    Ok(json!({
+        "mode":"bounded_prefix",
+        "cache_reused":false,
+        "http_status":206,
+        "content_type":content_type,
+        "bytes_read":body.len(),
+        "sha256":digest,
+        "hash_scope":"bounded_media_prefix_bytes",
+        "declared_content_length":total,
+        "response_content_length":response_length,
+        "complete_body":false,
+        "media_bytes_verified":false,
+    }))
+}
+
+/// Report arrival of any HTTP response and hold the lease through body consumption or cancellation.
+pub(super) fn read_resource<T>(
+    governor: &Governor,
+    request: RequestBuilder,
+    observed: impl FnOnce(),
+    consume: impl FnOnce(Response) -> Result<T, Error>,
+) -> Result<T, Error> {
     let mut lease = crate::net::acquire_kind(governor, RequestKind::Interactive)?;
     let mut status = None;
     let mut retry_after = None;
     let mut challenge = false;
-    let mut body_failure = false;
+    let mut ambiguous_framing = false;
     let mut governor_failure = false;
     let result = (|| {
-        let mut request = client
-            .request(Method::GET, url.clone())
-            .header(
-                reqwest::header::ACCEPT,
-                "video/mp4,application/octet-stream",
-            )
-            .header(reqwest::header::ACCEPT_ENCODING, "identity");
-        if mode == "head" {
-            let last = budget.checked_sub(1).ok_or_else(invalid)?;
-            request = request.header(reqwest::header::RANGE, format!("bytes=0-{last}"));
-        }
         let response = match lease.start_request(|| request.send()) {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => return Err(unavailable()),
@@ -1144,6 +1445,7 @@ fn download_media(
                 return Err(unavailable());
             }
         };
+        observed();
         status = Some(response.status().as_u16());
         retry_after = response.headers().get_all(reqwest::header::RETRY_AFTER)
             .iter().find_map(|value| value.to_str().ok()).map(str::to_owned);
@@ -1161,162 +1463,24 @@ fn download_media(
             return Err(unavailable());
         }
         if matches!(status, Some(401 | 403)) {
-            drop(response);
             return Err(rejected());
         }
         if status == Some(429) {
-            drop(response);
             return Err(Error::new("rate_limited", "Classroom media request was rate limited."));
         }
         if challenge {
-            drop(response);
             return Err(rejected());
         }
         // Ambiguous media framing is unreviewed, not evidence of a challenge.
         // Cancel the body after observing status and every Retry-After field.
         if ambiguous_content_type(&response) {
-            drop(response);
-            body_failure = true;
+            ambiguous_framing = true;
             return Err(media_invalid());
         }
-
-        if mode == "head" {
-            // A server that ignored Range is rejected before any bulk body
-            // allocation.  Every range/header condition is checked first.
-            if status != Some(206) {
-                drop(response);
-                return Err(unavailable());
-            }
-            let mut ranges = response.headers().get_all(reqwest::header::CONTENT_RANGE)
-                .iter().map(|value| value.to_str().ok().and_then(|value| parse_content_range(Some(value))));
-            let range = ranges.next().flatten();
-            let range = range.filter(|first| ranges.all(|value| value == Some(*first)));
-            let Some((first, last, total)) = range else {
-                drop(response);
-                body_failure = true;
-                return Err(media_invalid());
-            };
-            if first != 0 || last.checked_add(1) != Some(budget) || last >= total {
-                drop(response);
-                body_failure = true;
-                return Err(media_invalid());
-            }
-            if has_transfer_encoding(&response).map_err(|_| media_invalid())? {
-                drop(response);
-                body_failure = true;
-                return Err(media_invalid());
-            }
-            let response_length = match content_length(&response) {
-                Ok(length) => length,
-                Err(error) => {
-                    drop(response);
-                    body_failure = true;
-                    return Err(error);
-                }
-            };
-            if response_length != budget {
-                drop(response);
-                body_failure = true;
-                return Err(media_invalid());
-            }
-            let (content_type, _) = match media_content_type(&response) {
-                Ok(value) => value,
-                Err(error) => {
-                    drop(response);
-                    body_failure = true;
-                    return Err(error);
-                }
-            };
-            if !identity_encoding(&response).map_err(|_| media_invalid())? {
-                drop(response);
-                body_failure = true;
-                return Err(media_invalid());
-            }
-            let limit = budget.checked_add(1).ok_or_else(body_too_large)?;
-            let mut limited = response.take(limit);
-            let mut body =
-                Vec::with_capacity(usize::try_from(limit).map_err(|_| body_too_large())?);
-            if limited.read_to_end(&mut body).is_err() {
-                drop(limited);
-                body_failure = true;
-                return Err(unavailable());
-            }
-            drop(limited);
-            if body.len() as u64 != budget {
-                body_failure = true;
-                return Err(if body.len() as u64 > budget {
-                    body_too_large()
-                } else {
-                    body_incomplete()
-                });
-            }
-            let digest = format!("{:x}", Sha256::digest(&body));
-            return Ok(json!({
-                "mode":"bounded_prefix",
-                "cache_reused":false,
-                "http_status":206,
-                "content_type":content_type,
-                "bytes_read":body.len(),
-                "sha256":digest,
-                "hash_scope":"bounded_media_prefix_bytes",
-                "declared_content_length":total,
-                "response_content_length":response_length,
-                "complete_body":false,
-                "media_bytes_verified":false,
-            }));
-        }
-
-        if status != Some(200)
-            || response
-                .headers()
-                .contains_key(reqwest::header::CONTENT_RANGE)
-        {
-            drop(response);
-            body_failure = status == Some(200);
+        if !response.status().is_success() {
             return Err(unavailable());
         }
-        if !identity_encoding(&response).map_err(|_| media_invalid())? {
-            drop(response);
-            body_failure = true;
-            return Err(media_invalid());
-        }
-        if has_transfer_encoding(&response).map_err(|_| media_invalid())? {
-            drop(response);
-            body_failure = true;
-            return Err(media_invalid());
-        }
-        let (content_type, _) = match media_content_type(&response) {
-            Ok(value) => value,
-            Err(error) => {
-                drop(response);
-                body_failure = true;
-                return Err(error);
-            }
-        };
-        let declared_length = match content_length(&response) {
-            Ok(length) => length,
-            Err(error) => {
-                drop(response);
-                body_failure = true;
-                return Err(error);
-            }
-        };
-        if declared_length == 0 || declared_length > budget {
-            drop(response);
-            body_failure = true;
-            return Err(if declared_length > budget {
-                body_too_large()
-            } else {
-                media_invalid()
-            });
-        }
-        let target = private.ok_or_else(invalid)?;
-        let result =
-            stream_full_response(response, target, url, budget, content_type, declared_length);
-        if result.is_err() {
-            body_failure = true;
-        }
-        result
+        consume(response)
     })();
 
     // An indeterminate governor write must retain its pending reservation;
@@ -1333,7 +1497,7 @@ fn download_media(
             // valid 429 deadline does not acquire the missing-header floor.
             retry_after: retry_after.as_deref(),
             challenge,
-            network_failure: body_failure || (!challenge && (200..=299).contains(&status)),
+            network_failure: ambiguous_framing || (!challenge && (200..=299).contains(&status)),
         }
     } else {
         Outcome::NetworkFailure
@@ -1348,69 +1512,93 @@ fn download_media(
 /// the supplied native-track assertion without inferring identity from that
 /// assertion's duration, date or caller hash.
 pub fn online(input: &str) -> Result<Value, Error> {
-    if input.len() > MAX_INPUT {
-        return Err(invalid());
-    }
-    let request: Input<'_> = serde_json::from_str(input).map_err(|_| invalid())?;
+    let request = parse_input(input)?;
     let preflight = preflight(&request)?;
 
     // All input and private-directory checks are complete before this read.
     let credentials =
         SessionCredentials::load(request.cookie.as_deref(), request.session_ref.as_deref())?;
 
-    let selection = request.selection.as_ref().ok_or_else(invalid)?;
-    let tenant = selection.tenant_code.as_deref().unwrap_or("21");
-    let mut network_access = false;
-    let mut source_objects_fetched = false;
-    let mut lesson_retrieval = Value::Null;
-    let mut detail_retrieval = Value::Null;
-    let mut info_url = Url::parse(CLASSROOM_ORIGIN).map_err(|_| invalid())?;
-    info_url.set_path(SUB_INFO_PATH);
-    info_url
-        .query_pairs_mut()
-        .append_pair("course_id", &selection.course_id)
-        .append_pair("sub_id", &selection.sub_id)
-        .append_pair("tenant_code", tenant);
-    let lesson = credentials.with_header(&info_url, |cookie, expires| {
-        let classroom = ClassroomClient::open(CacheMode::PreferCache, cookie, expires)?;
-        classroom.get_source(&info_url, |response| {
-            let access = source_access(response);
-            network_access |= access.0;
-            source_objects_fetched |= access.1;
-            lesson_retrieval = source_retrieval(response);
-            process_source(response, info_url.as_str(), |value| {
-                lesson_facts(value, selection)
-            })
-        })
-    })??;
-
-    let mut detail_url = Url::parse(CLASSROOM_ORIGIN).map_err(|_| invalid())?;
-    detail_url.set_path(SUB_DETAIL_PATH);
-    detail_url
-        .query_pairs_mut()
-        .append_pair("sub_id", &selection.sub_id);
-    let declaration = credentials.with_header(&detail_url, |cookie, expires| {
-        let classroom = ClassroomClient::open(CacheMode::PreferCache, cookie, expires)?;
-        classroom.get_source(&detail_url, |response| {
-            let access = source_access(response);
-            network_access |= access.0;
-            source_objects_fetched |= access.1;
-            detail_retrieval = source_retrieval(response);
-            process_source(response, detail_url.as_str(), |value| {
-                playback_facts(value, selection, positive_value(lesson.get("sub_status")))
-            })
-        })
-    })??;
-
-    // A separate cookie-free client is used for the reviewed media host.
-    let media_client = http_client()?;
-    let media = read_media(
-        &media_client,
-        &declaration.url,
+    acquire_selected(
+        request.selection.as_ref().ok_or_else(invalid)?,
+        &credentials,
+        request.stream,
+        request.native_track.as_ref(),
         preflight.mode,
         preflight.budget,
-        preflight.private.as_ref(),
-    )?;
+        preflight.private.as_ref().map(PrivateTarget::destination),
+    )
+}
+
+/// Download through the export's open private directory. The display path is
+/// used only to name the published result.
+pub(super) fn download_selected(
+    selection: &Selection<'_>,
+    credentials: &SessionCredentials<'_>,
+    stream: Stream,
+    directory: &File,
+    display: &Path,
+    budget: Option<u64>,
+) -> Result<Value, Error> {
+    acquire_selected(
+        selection,
+        credentials,
+        stream,
+        None,
+        "full",
+        full_budget(budget)?,
+        Some((directory, display)),
+    )
+}
+
+fn acquire_selected(
+    selection: &Selection<'_>,
+    credentials: &SessionCredentials<'_>,
+    stream: Stream,
+    native: Option<&NativeTrack>,
+    mode: &str,
+    budget: u64,
+    private: Option<(&File, &Path)>,
+) -> Result<Value, Error> {
+    let tenant = selection.tenant_code.as_deref().unwrap_or("21");
+    let (declaration, lesson, lesson_retrieval, (mut network_access, mut source_objects_fetched)) =
+        get_lesson(selection, credentials, |response, data| {
+            let declaration = stream.lesson_declaration(data)?;
+            if declaration.as_ref().is_some_and(|declared| {
+                credentials.contains_secret_bytes(declared.url.as_str().as_bytes())
+            }) {
+                return Err(credential_echo());
+            }
+            Ok((
+                declaration,
+                lesson_facts(data),
+                source_retrieval(response),
+                source_access(response),
+            ))
+        })?;
+    let mut detail_retrieval = None;
+    let declaration = if let Some(declaration) = declaration {
+        declaration
+    } else {
+        let mut url = Url::parse(CLASSROOM_ORIGIN).map_err(|_| invalid())?;
+        url.set_path(SUB_DETAIL_PATH);
+        url.query_pairs_mut().append_pair("sub_id", &selection.sub_id);
+        get_source(&url, credentials, |response, value| {
+            let declaration =
+                playback_facts(value, selection, positive_value(lesson.get("sub_status")))?;
+            if credentials.contains_secret_bytes(declaration.url.as_str().as_bytes()) {
+                return Err(credential_echo());
+            }
+            let access = source_access(response);
+            network_access |= access.0;
+            source_objects_fetched |= access.1;
+            detail_retrieval = Some(source_retrieval(response));
+            Ok(declaration)
+        })?
+    };
+    let recording_retrieval = detail_retrieval.as_ref().unwrap_or(&lesson_retrieval);
+
+    let media = read_media(&declaration.url, stream, mode, budget, private)?;
     let media_bytes_verified = media
         .get("complete_body")
         .and_then(Value::as_bool)
@@ -1418,7 +1606,6 @@ pub fn online(input: &str) -> Result<Value, Error> {
     let media_fetched = media.get("cache_reused").and_then(Value::as_bool) != Some(true);
     network_access |= media_fetched;
     source_objects_fetched |= media_fetched;
-    let native = request.native_track.as_ref();
     let native_resource_status = native.map(|track| {
         track.resource_guid_status.as_deref().unwrap_or(
             if track.resource_guid.as_deref().unwrap_or("").is_empty() {
@@ -1436,8 +1623,8 @@ pub fn online(input: &str) -> Result<Value, Error> {
         "authorization":{"basis":"operator_attestation","media_rights_verified":false},
         "selection":{"course_id":selection.course_id,"sub_id":selection.sub_id,"tenant_code":tenant},
         "lesson":lesson,
-        "source_retrieval":{"lesson":lesson_retrieval,"recording":detail_retrieval},
-        "media":{"url":declaration.declared_url,"host":MEDIA_HOST,"duration_seconds":declaration.duration_seconds,"path_date":media_day,"complete_body":media_bytes_verified,"transport_scheme_upgraded":declaration.scheme_upgraded,"bytes":media},
+        "source_retrieval":{"lesson":lesson_retrieval,"recording":recording_retrieval},
+        "media":{"stream":stream,"url":declaration.declared_url(),"host":MEDIA_HOST,"duration_seconds":declaration.duration_seconds,"path_date":media_day,"complete_body":media_bytes_verified,"transport_scheme_upgraded":declaration.declared_http_url.is_some(),"bytes":media},
         "native_track":native.map(|track| json!({
             "segments":track.segments,"last_end_ms":track.last_end_ms,
             "derived_sha256":track.derived_sha256,
@@ -1489,6 +1676,7 @@ pub fn schema() -> Value {
                 "sub_id":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"},
                 "tenant_code":{"const":"21"}
             }},
+            "stream":{"enum":["default","ppt"],"default":"default","description":"default uses the replay declared by get-sub-detail. ppt requires a unique type 2 entry with an admitted MP4 preview_url in the selected lesson's video_list."},
             "native_track":{"type":"object","additionalProperties":false,"required":["segments","last_end_ms"],"properties":{
                 "segments":{"type":"integer","minimum":1},
                 "last_end_ms":{"type":"integer","minimum":0},
@@ -1503,7 +1691,7 @@ pub fn schema() -> Value {
         "output":{"type":"object","properties":{
             "schema_version":{"const":1},"type":{"const":"recording_media"},"result":{"const":"media_observed"},
             "authorization":{"type":"object","properties":{"media_rights_verified":{"const":false}}},
-            "media":{"type":"object","properties":{"complete_body":{"type":"boolean"},"transport_scheme_upgraded":{"type":"boolean","description":"True when the platform declared a plain-http playback URL on the reviewed media host and the identical host, port and path were fetched over HTTPS."},"bytes":{"type":"object","properties":{"complete_body":{"type":"boolean"},"media_bytes_verified":{"type":"boolean"}}}}},
+            "media":{"type":"object","properties":{"stream":{"enum":["default","ppt"]},"complete_body":{"type":"boolean"},"transport_scheme_upgraded":{"type":"boolean","description":"True when the platform declared a plain-http playback URL on the reviewed media host and the identical host, port and path were fetched over HTTPS."},"bytes":{"type":"object","properties":{"complete_body":{"type":"boolean"},"media_bytes_verified":{"type":"boolean"}}}}},
             "binding":{"type":"object","properties":{"media_bytes_verified":{"type":"boolean"},"decoder_verified":{"const":false},"media_rights_verified":{"const":false}}}
         }},
         "description":"Governed classroom recording-media acquisition. Fixed classroom source APIs admit the selected course/sub/tenant identity and the platform-declared recording URL before the cookie-free media read. The reviewed media host is fetched over HTTPS: a declared plain-http URL on that host is upgraded with the identical host, port and path and reported as transport_scheme_upgraded, while every other scheme, host, port, path shape, query or fragment is refused. Prefix reads use a strict zero-based Content-Range; full reads require positive consistent framing, identity encoding, an MP4 ftyp box, exact EOF and a complete owner-only file plus receipt. Native-track fields remain operator assertions; byte integrity, decoder capability and media rights are separate claims."
@@ -1519,6 +1707,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const DECLARED: &str = "https://resource.msa.buaa.edu.cn/play/1/fixture/2026-01-02/sample.mp4";
+    const PPT: &str = "https://resource.msa.buaa.edu.cn/play/2/fixture/screen.mp4";
+    const TEACHER: &str = "https://resource.msa.buaa.edu.cn/play/2/fixture/teacher.mp4";
     const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
 
     struct TransferFixture {
@@ -1615,6 +1805,296 @@ mod tests {
     }
 
     #[test]
+    fn stream_input_accepts_only_an_object_with_a_named_string_selector() {
+        let legacy = r#"{"authorized":true,"selection":{"course_id":"7","sub_id":"11"},"cookie":"example=fixture"}"#;
+        let request = parse_input(legacy).unwrap();
+        assert!(matches!(request.stream, Stream::Default));
+        assert_eq!(request.selection.unwrap().sub_id, "11");
+        assert!(matches!(parse_input(r#"{"stream":"default"}"#).unwrap().stream, Stream::Default));
+        assert!(matches!(parse_input(r#"{"stream":"p\u0070t"}"#).unwrap().stream, Stream::Ppt));
+        let media_schema = schema();
+        let stream_schema = &media_schema["input"]["properties"]["stream"];
+        assert_eq!(stream_schema["enum"], json!(["default", "ppt"]));
+        assert_eq!(stream_schema["default"], "default");
+
+        for bad in [
+            r#"[true,{"course_id":"7","sub_id":"11"},"ppt"]"#,
+            r#"{"selection":["7","11"],"stream":"ppt"}"#,
+            r#"{"selection":{"course_id":"7","course_id":"8","sub_id":"11"}}"#,
+            r#"{"authorized":false,"authorized":true,"stream":"ppt"}"#,
+            r#"{"stream":"default","stream":"ppt"}"#,
+            r#"{"stream":"ppt"} {}"#,
+            r#"{"stream":"PPT"}"#,
+            r#"{"stream":2}"#,
+            r#"{"stream":null}"#,
+            r#"{"stream":{"ppt":null}}"#,
+        ] {
+            assert_eq!(parse_input(bad).err().unwrap().code, "invalid_input", "{bad}");
+        }
+    }
+
+    #[test]
+    fn ppt_uses_the_typed_entry_and_its_own_duration_in_both_collections() {
+        let teacher = json!({"type":"3", "preview_url":TEACHER, "duration":"81"});
+        for list in [
+            json!({"2":teacher, "3":{"type":"2", "preview_url":PPT, "duration":"74"}}),
+            json!([teacher, {"type":2, "preview_url":PPT, "duration":74}]),
+        ] {
+            let lesson = json!({"video_list":list, "playurl":{"2":TEACHER}, "duration":99});
+            let data = lesson.as_object().unwrap();
+            let declaration = Stream::Ppt.lesson_declaration(data).unwrap().unwrap();
+            assert_eq!(declaration.declared_url(), PPT);
+            assert_eq!(declaration.url.as_str(), PPT);
+            assert_eq!(declaration.duration_seconds, 74);
+            assert!(declaration.declared_http_url.is_none());
+            assert!(Stream::Default.lesson_declaration(data).unwrap().is_none());
+            let public = lesson_facts(data);
+            assert!(public.get("video_list").is_none());
+            assert!(public.get("playurl").is_none());
+        }
+    }
+
+    #[test]
+    fn ppt_refuses_the_same_resource_declared_by_any_teacher_entry() {
+        let http = "http://resource.msa.buaa.edu.cn/play/2/fixture/screen.mp4";
+        for (ppt_url, teacher_url) in [(PPT, PPT), (PPT, http), (http, PPT)] {
+            let ppt = json!({"type":"2", "preview_url":ppt_url, "duration":"74"});
+            let teacher = json!({"type":3, "preview_url":teacher_url});
+            let other = json!({"type":"3", "preview_url":TEACHER});
+            for list in [
+                json!([teacher, other, ppt]),
+                json!({"a":ppt, "b":other, "c":teacher}),
+            ] {
+                let lesson = json!({"video_list":list});
+                let data = lesson.as_object().unwrap();
+                assert_eq!(Stream::Ppt.lesson_declaration(data).err(), Some(source_layout()));
+                assert!(Stream::Default.lesson_declaration(data).unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn absent_ppt_never_falls_back_to_a_teacher_default_or_segment_list() {
+        for list in [
+            None,
+            Some(Value::Null),
+            Some(json!({})),
+            Some(json!([])),
+            Some(json!({"2":{"type":3,"preview_url":TEACHER,"duration":81}})),
+        ] {
+            let mut data = json!({"playurl":{"2":PPT},"segment_video_list":{"ppt_list":[PPT]}});
+            if let Some(list) = list {
+                data["video_list"] = list;
+            }
+            let error = Stream::Ppt.lesson_declaration(data.as_object().unwrap()).err().unwrap();
+            assert_eq!(error.code, "ppt_stream_unavailable");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_malformed_ppt_declarations_refuse_before_transfer() {
+        let ppt = json!({"type":"2", "preview_url":PPT, "duration":"74"});
+        for list in [
+            json!("bad collection"),
+            json!([ppt, ppt]),
+            json!({"a":ppt, "b":{"type":2,"preview_url":TEACHER,"duration":81}}),
+            json!([ppt, {"preview_url":TEACHER}]),
+            json!([{ "type":"+2", "preview_url":PPT, "duration":74 }]),
+            json!([{ "type":2.0, "preview_url":PPT, "duration":74 }]),
+            json!([{ "type":2, "url":PPT, "duration":74 }]),
+            json!([{ "type":2, "preview_url":PPT }]),
+            json!([{ "type":2, "preview_url":PPT, "duration":"0" }]),
+            json!([{ "type":2, "preview_url":PPT, "duration":"+74" }]),
+            json!([{ "type":2, "preview_url":PPT, "duration":74.5 }]),
+        ] {
+            let lesson = json!({"video_list":list, "playurl":{"2":TEACHER}, "duration":99});
+            let data = lesson.as_object().unwrap();
+            assert_eq!(Stream::Ppt.lesson_declaration(data).err().unwrap().code, "invalid_input");
+            assert!(Stream::Default.lesson_declaration(data).unwrap().is_none());
+        }
+        for url in [
+            "https://unreviewed.example/play/2/screen.mp4",
+            "https://user@resource.msa.buaa.edu.cn/play/2/screen.mp4",
+            "https://resource.msa.buaa.edu.cn:443/play/2/screen.mp4",
+            "https://resource.msa.buaa.edu.cn/play/2/%2e%2e/screen.mp4",
+            "https://resource.msa.buaa.edu.cn/play/2/screen.mp4?signature=file.mp4",
+            "https://resource.msa.buaa.edu.cn/play/2/screen.mp4#file.mp4",
+            "https://resource.msa.buaa.edu.cn/play/2/screen.m3u8",
+        ] {
+            let lesson = json!({"video_list":[{"type":2,"preview_url":url,"duration":74}]});
+            assert_eq!(ppt_declaration(lesson.as_object().unwrap()).err().unwrap(), source_layout());
+        }
+    }
+
+    #[test]
+    fn lesson_identity_refusal_precedes_the_ppt_lookup_and_cache_admission() {
+        let selection = Selection {
+            course_id: Cow::Borrowed("7"),
+            sub_id: Cow::Borrowed("11"),
+            tenant_code: Some(Cow::Borrowed("21")),
+        };
+        let url = format!("{CLASSROOM_ORIGIN}{SUB_INFO_PATH}?course_id=7&sub_id=11&tenant_code=21");
+        let decode = |data: Value| {
+            let body = serde_json::to_vec(&json!({"code":0,"data":data})).unwrap();
+            let response = SourceResponse {
+                url: url.clone(),
+                status: 200,
+                headers: [("content-type".to_string(), "application/json".to_string())].into(),
+                sha256: format!("{:x}", Sha256::digest(&body)),
+                body,
+                fetched_at_unix_ms: 1,
+                cache_status: CacheStatus::Hit,
+                revalidated_at_unix_ms: None,
+                revalidation_status: None,
+            };
+            process_source(&response, &url, |value| {
+                let data = lesson_data(value, &selection)?;
+                ppt_declaration(data).map(|declaration| declaration.duration_seconds)
+            })
+        };
+        let mut lesson = json!({"course_id":7,"sub_id":"11","tenant_code":21});
+        assert_eq!(decode(lesson.clone()).unwrap().unwrap_err().code, "ppt_stream_unavailable");
+        lesson["video_list"] = json!([{"type":2,"preview_url":PPT,"duration":74}]);
+        assert_eq!(decode(lesson.clone()).unwrap().unwrap(), 74);
+        for identity in ["course_id", "sub_id", "tenant_code"] {
+            let mut mismatched = lesson.clone();
+            mismatched[identity] = json!(999);
+            assert_eq!(decode(mismatched).unwrap_err().code, "source_binding");
+        }
+    }
+
+    #[test]
+    fn shadowed_members_in_the_original_ppt_response_never_reach_selection() {
+        let url = format!("{CLASSROOM_ORIGIN}{SUB_INFO_PATH}?course_id=7&sub_id=11&tenant_code=21");
+        let entry = format!(r#"{{"type":2,"preview_url":"{PPT}","duration":74}}"#);
+        for list in [
+            format!(r#"{{"same":{entry},"s\u0061me":{entry}}}"#),
+            format!(r#"[{{"type":3,"type":2,"preview_url":"{TEACHER}","duration":74}}]"#),
+            format!(r#"[{{"type":2,"preview_url":"{PPT}","preview_url":"{TEACHER}","duration":74}}]"#),
+        ] {
+            let body = format!(r#"{{"code":0,"data":{{"course_id":7,"sub_id":11,"video_list":{list}}}}}"#).into_bytes();
+            let response = SourceResponse {
+                url: url.clone(),
+                status: 200,
+                headers: [("content-type".to_string(), "application/json".to_string())].into(),
+                sha256: format!("{:x}", Sha256::digest(&body)),
+                body,
+                fetched_at_unix_ms: 1,
+                cache_status: CacheStatus::Hit,
+                revalidated_at_unix_ms: None,
+                revalidation_status: None,
+            };
+            let refusal = process_source(&response, &url, |_| -> Result<(), Error> {
+                panic!("a shadowed field reached the lesson callback")
+            });
+            assert_eq!(refusal.unwrap_err(), source_layout());
+        }
+    }
+
+    #[test]
+    fn resource_errors_preserve_http_and_body_failure_accounting() {
+        for (status, headers, expected_code, consumer_called, failures) in [
+            (403, "Content-Type: text/plain\r\n", "auth_latched", false, 0),
+            (404, "Content-Type: text/plain\r\n", "unavailable", false, 0),
+            (429, "Retry-After: 60\r\n", "rate_limited", false, 0),
+            (404, "Content-Type: image/jpeg\r\nContent-Type: text/html\r\n", "invalid_media", false, 1),
+            (200, "Content-Type: image/jpeg\r\n", "invalid_media", true, 1),
+            (200, "X-Challenge: required\r\n", "auth_latched", false, 0),
+        ] {
+            let fixture = TransferFixture::new();
+            let (client, url, server) = serve_once(raw_reply(status, headers, 0, b""));
+            let observed = std::cell::Cell::new(false);
+            let mut called = false;
+            let result = read_resource(
+                &fixture.governor,
+                client.get(url),
+                || observed.set(true),
+                |_| {
+                    assert!(observed.get());
+                    called = true;
+                    Err::<(), _>(media_invalid())
+                },
+            );
+            assert_eq!(result.unwrap_err().code, expected_code);
+            assert!(observed.get());
+            assert_eq!(called, consumer_called);
+            server.join().unwrap();
+            assert_eq!(fixture.governor.status().unwrap().consecutive_network_failures, failures);
+        }
+    }
+
+    #[test]
+    fn a_request_without_an_http_response_never_calls_the_observer() {
+        let fixture = TransferFixture::new();
+        let request = Client::new().get("invalid resource URL");
+        let result: Result<(), Error> = read_resource(
+            &fixture.governor,
+            request,
+            || panic!("no HTTP response arrived"),
+            |_| panic!("there is no body to consume"),
+        );
+        assert_eq!(result.unwrap_err(), unavailable());
+        assert_eq!(fixture.governor.status().unwrap().consecutive_network_failures, 1);
+    }
+
+    #[test]
+    fn ppt_resource_request_uses_the_fixed_player_origin_without_credentials() {
+        for (stream, referer) in [(Stream::Default, None), (Stream::Ppt, Some(PPT_REFERER))] {
+            let fixture = TransferFixture::new();
+            let (client, url, server) = serve_once(raw_reply(
+                206,
+                "Content-Type: video/mp4\r\nContent-Range: bytes 0-15/24\r\n",
+                16,
+                &MP4[..16],
+            ));
+            download_media(&client, &fixture.governor, &url, stream, "head", 16, None).unwrap();
+            let request = server.join().unwrap().to_ascii_lowercase();
+            let mut observed = request.lines().filter_map(|line| line.strip_prefix("referer: "));
+            assert_eq!(observed.next(), referer);
+            assert_eq!(observed.next(), None);
+            assert!(!request.contains("cookie:"));
+            assert!(!request.contains("authorization:"));
+        }
+    }
+
+    #[test]
+    fn full_ppt_uses_the_supplied_directory_for_media_receipt_and_cache() {
+        let fixture = TransferFixture::new();
+        let display = fixture.root.join("reported-destination");
+        let destination = (&fixture.private.directory, display.as_path());
+        let budget = MP4.len() as u64;
+        let (client, url, server) = serve_once(raw_reply(
+            200,
+            "Content-Type: video/mp4\r\n",
+            MP4.len(),
+            MP4,
+        ));
+        let output = download_media(
+            &client,
+            &fixture.governor,
+            &url,
+            Stream::Ppt,
+            "full",
+            budget,
+            Some(destination),
+        )
+        .unwrap();
+        server.join().unwrap();
+        let (media_name, receipt_name) = storage_names(&url);
+        let reported = Path::new(output["stored_path"].as_str().unwrap());
+        assert_eq!(reported, display.join(&media_name));
+        assert!(!display.exists());
+        let bytes = std::fs::read(fixture.private.display.join(media_name)).unwrap();
+        assert_eq!(bytes.as_slice(), MP4);
+        let receipt = read_receipt(open_existing(destination.0, &receipt_name).unwrap().unwrap()).unwrap();
+        assert_eq!(receipt.url, url.as_str());
+        assert_eq!(receipt.bytes, budget);
+        let cached = cached_media(destination, &url, budget).unwrap().unwrap();
+        assert_eq!(cached["cache_reused"], true);
+        assert_eq!(cached["sha256"], output["sha256"]);
+    }
+
+    #[test]
     fn full_media_accepts_budget_equality_and_reuse_rechecks_every_byte() {
         let fixture = TransferFixture::new();
         let (client, url, server) = serve_once(raw_reply(
@@ -1627,9 +2107,10 @@ mod tests {
             &client,
             &fixture.governor,
             &url,
+            Stream::Default,
             "full",
             MP4.len() as u64,
-            Some(&fixture.private),
+            Some(fixture.private.destination()),
         )
         .unwrap();
         assert_eq!(output["bytes_read"], MP4.len());
@@ -1641,7 +2122,7 @@ mod tests {
         let (media_name, _) = storage_names(&url);
         let path = fixture.private.display.join(&media_name);
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
-        let cached = cached_media(&fixture.private, &url, MP4.len() as u64)
+        let cached = cached_media(fixture.private.destination(), &url, MP4.len() as u64)
             .unwrap()
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
@@ -1649,7 +2130,7 @@ mod tests {
         let mut changed = MP4.to_vec();
         *changed.last_mut().unwrap() ^= 1;
         std::fs::write(path, changed).unwrap();
-        assert!(cached_media(&fixture.private, &url, MP4.len() as u64).is_err());
+        assert!(cached_media(fixture.private.destination(), &url, MP4.len() as u64).is_err());
     }
 
     #[test]
@@ -1694,9 +2175,10 @@ mod tests {
                     &client,
                     &fixture.governor,
                     &url,
+                    Stream::Default,
                     "full",
                     budget,
-                    Some(&fixture.private)
+                    Some(fixture.private.destination())
                 )
                 .is_err()
             );
@@ -1734,7 +2216,7 @@ mod tests {
             let fixture = TransferFixture::new();
             let headers = format!("Content-Type: video/mp4\r\n{extra}");
             let (client, url, server) = serve_once(raw_reply(status, &headers, declared, body));
-            assert!(download_media(&client, &fixture.governor, &url, "head", 16, None).is_err());
+            assert!(download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).is_err());
             server.join().unwrap();
         }
         let fixture = TransferFixture::new();
@@ -1744,7 +2226,7 @@ mod tests {
             16,
             &MP4[..16],
         ));
-        let output = download_media(&client, &fixture.governor, &url, "head", 16, None).unwrap();
+        let output = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap();
         assert_eq!(output["bytes_read"], 16);
         assert_eq!(output["declared_content_length"], 24);
         assert_eq!(
@@ -1783,9 +2265,10 @@ mod tests {
                 &client,
                 &fixture.governor,
                 &url,
+                Stream::Default,
                 mode,
                 budget,
-                full.then_some(&fixture.private),
+                full.then_some(fixture.private.destination()),
             )
             .unwrap();
             assert_eq!(output["bytes_read"], body.len());
@@ -1807,9 +2290,10 @@ mod tests {
             &client,
             &fixture.governor,
             &url,
+            Stream::Default,
             "full",
             32,
-            Some(&fixture.private),
+            Some(fixture.private.destination()),
         ).is_err());
         server.join().unwrap();
         let status = fixture.governor.status().unwrap();
@@ -1831,9 +2315,10 @@ mod tests {
             &client,
             &fixture.governor,
             &url,
+            Stream::Default,
             "full",
             32,
-            Some(&fixture.private),
+            Some(fixture.private.destination()),
         ).is_err());
         server.join().unwrap();
         assert!(!fixture.governor.status().unwrap().safety_latched);
@@ -1850,7 +2335,7 @@ mod tests {
                 MP4.len(),
                 MP4,
             ));
-            let error = download_media(&client, &fixture.governor, &url, "head", 16, None).unwrap_err();
+            let error = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap_err();
             assert_eq!(error.code, code);
             server.join().unwrap();
             let state = fixture.governor.status().unwrap();
@@ -1869,7 +2354,7 @@ mod tests {
                 "Content-Type: video/mp4\r\nContent-Range: bytes 0-15/24\r\nContent-Range: {second}\r\n"
             );
             let (client, url, server) = serve_once(raw_reply(206, &headers, 16, &MP4[..16]));
-            let error = download_media(&client, &fixture.governor, &url, "head", 16, None).unwrap_err();
+            let error = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap_err();
             assert_eq!(error.code, "invalid_media");
             server.join().unwrap();
             assert!(!fixture.governor.status().unwrap().safety_latched);
@@ -1880,7 +2365,7 @@ mod tests {
     fn rejected_media_keeps_challenge_and_retry_after_in_the_shared_state() {
         let fixture = TransferFixture::new();
         let (client, url, server) = serve_once(raw_reply(429, "Retry-After: 3600\r\n", 0, b""));
-        assert!(download_media(&client, &fixture.governor, &url, "head", 16, None).is_err());
+        assert!(download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).is_err());
         server.join().unwrap();
         assert!(fixture.governor.status().unwrap().cooldown_wait > Duration::from_secs(3590));
 
@@ -1896,9 +2381,10 @@ mod tests {
                 &client,
                 &fixture.governor,
                 &url,
+                Stream::Default,
                 "full",
                 32,
-                Some(&fixture.private)
+                Some(fixture.private.destination())
             )
             .is_err()
         );

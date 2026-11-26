@@ -427,6 +427,65 @@ impl<'a> SessionCredentials<'a> {
         ))?;
         operation(&cookie, expires)
     }
+
+    pub(super) fn contains_secret_bytes(&self, bytes: &[u8]) -> bool {
+        self.supplied.is_some_and(|header| {
+            crate::net::carries_secret(bytes, header)
+                || header.split(';').any(|pair| echoes_cookie_pair(bytes, pair.trim_matches(' ')))
+        }) || self.stored.cookies.iter().any(|cookie| {
+            let pair = Zeroizing::new(format!("{}={}", cookie.name, cookie.value));
+            echoes_cookie_pair(bytes, &pair)
+        })
+    }
+
+    pub(super) fn source_contains_secret(
+        &self,
+        response: &crate::net::Response,
+        header: &str,
+    ) -> bool {
+        let echoes = |bytes: &[u8]| {
+            self.contains_secret_bytes(bytes) || crate::net::carries_secret(bytes, header)
+        };
+        echoes(&response.body) || response.headers.values().any(|value| echoes(value.as_bytes()))
+    }
+
+    pub(super) fn json_contains_secret(&self, value: &Value, header: &str) -> bool {
+        fn any_text(value: &Value, echoes: &impl Fn(&[u8]) -> bool) -> bool {
+            match value {
+                Value::String(text) => echoes(text.as_bytes()),
+                Value::Number(number) => echoes(number.to_string().as_bytes()),
+                Value::Array(values) => values.iter().any(|value| any_text(value, echoes)),
+                Value::Object(fields) => fields.iter().any(|(key, value)| {
+                    echoes(key.as_bytes()) || any_text(value, echoes)
+                }),
+                _ => false,
+            }
+        }
+        any_text(value, &|bytes| {
+            self.contains_secret_bytes(bytes) || crate::net::carries_secret(bytes, header)
+        })
+    }
+}
+
+fn echoes_cookie_pair(bytes: &[u8], pair: &str) -> bool {
+    if crate::net::carries_secret(bytes, pair) {
+        return true;
+    }
+    let Some((name, value)) = pair.split_once('=') else {
+        return false;
+    };
+    // Screen the reviewed tenant, login mode and platform version flags as
+    // complete pairs. Their bare digits also occur in ordinary lesson data.
+    let flag = match (name, value.as_bytes()) {
+        ("tenant_code", digits) if (1..=8).contains(&digits.len()) => {
+            digits.iter().all(u8::is_ascii_digit)
+        }
+        ("login_cmc_type", [digit]) | ("cmc_version", [b'v', digit]) => {
+            digit.is_ascii_digit()
+        }
+        _ => false,
+    };
+    !flag && carries_cookie_value(bytes, value)
 }
 
 fn classroom_scope(scope: &Scope) -> bool {

@@ -2,6 +2,8 @@
 
 import contextlib
 from fractions import Fraction
+import hashlib
+import io
 import json
 import os
 import re
@@ -24,6 +26,8 @@ SLIDE_SAMPLE_SECONDS = 1
 SLIDE_STABLE_SAMPLES = 3
 SAFE_ALNUM = string.ascii_letters + string.digits
 PROJECTION_TS = "presentation.ts"
+NATIVE_SLIDES = "native-slides"
+NATIVE_INDEX = NATIVE_SLIDES + "/index.json"
 
 
 class Failure(Exception):
@@ -88,6 +92,12 @@ def parse_request(raw):
     presentation = request["presentation"]
     if presentation is not None:
         require(type(presentation) is dict, "invalid_request")
+        if set(presentation) == {"native_slides", "index_sha256"}:
+            require(presentation["native_slides"] == NATIVE_INDEX
+                    and isinstance(presentation["index_sha256"], str)
+                    and re.fullmatch(r"[0-9a-f]{64}", presentation["index_sha256"]),
+                    "invalid_request")
+            return request
         fields = {"file", "video_stream"}
         if "same_replay_track" in presentation:
             fields.add("same_replay_track")
@@ -364,11 +374,14 @@ def export_audio(root, request, files):
         }
 
 
+def jpeg_dimensions(width, height):
+    check_dimensions(width, height)
+    scale = min(Fraction(1), Fraction(1920, width), Fraction(1080, height))
+    return max(1, width * scale.numerator // scale.denominator), max(1, height * scale.numerator // scale.denominator)
+
+
 def encode_jpeg(frame):
-    check_dimensions(frame.width, frame.height)
-    scale = min(Fraction(1), Fraction(1920, frame.width), Fraction(1080, frame.height))
-    width = max(1, frame.width * scale.numerator // scale.denominator)
-    height = max(1, frame.height * scale.numerator // scale.denominator)
+    width, height = jpeg_dimensions(frame.width, frame.height)
     converted = frame.reformat(width=width, height=height, format="yuvj444p")
     converted.pts = 0
     converted.time_base = Fraction(1)
@@ -430,10 +443,9 @@ def uniform_blank(value):
     return (average <= 8.0 or average >= 247.0) and float(brightness.std()) <= 2.0
 
 
-def write_pdf(files, directory, pages):
-    # Each page embeds the already-written JPEG bytes without re-encoding.
-    offsets = [0] * (3 + 3 * len(pages))
-    with files.file("slides.pdf") as output:
+def write_pdf(files, count, images):
+    offsets = [0] * (3 + 3 * count)
+    with files.file("slides.pdf") as output, contextlib.closing(images):
         output.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
 
         def start(number):
@@ -446,29 +458,25 @@ def write_pdf(files, directory, pages):
             output.write(b"\nendobj\n")
 
         object_bytes(1, b"<< /Type /Catalog /Pages 2 0 R >>")
-        kids = " ".join("%d 0 R" % (5 + 3 * index) for index in range(len(pages)))
-        object_bytes(2, ("<< /Type /Pages /Count %d /Kids [%s] >>" % (len(pages), kids)).encode("ascii"))
-        for index, (metadata, width, height) in enumerate(pages):
+        kids = " ".join("%d 0 R" % (5 + 3 * index) for index in range(count))
+        object_bytes(2, ("<< /Type /Pages /Count %d /Kids [%s] >>" % (count, kids)).encode("ascii"))
+        for index, (image, size, width, height, color_space) in enumerate(images):
             image_number = 3 + 3 * index
-            name = metadata["file"].split("/")[1]
-            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-            with os.fdopen(descriptor, "rb") as image:
-                size = os.fstat(image.fileno()).st_size
-                require(0 < size <= MAX_JPEG_BYTES, "jpeg_size_limit")
-                start(image_number)
-                header = (
-                    "<< /Type /XObject /Subtype /Image /Width %d /Height %d "
-                    "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n"
-                    % (width, height, size)
-                )
-                output.write(header.encode("ascii"))
-                remaining = size
-                while remaining:
-                    chunk = image.read(min(1024 * 1024, remaining))
-                    require(chunk, "incomplete_artifact")
-                    output.write(chunk)
-                    remaining -= len(chunk)
-                output.write(b"\nendstream\nendobj\n")
+            require(0 < size <= MAX_JPEG_BYTES, "jpeg_size_limit")
+            start(image_number)
+            header = (
+                "<< /Type /XObject /Subtype /Image /Width %d /Height %d "
+                "/ColorSpace /%s /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n"
+                % (width, height, color_space, size)
+            )
+            output.write(header.encode("ascii"))
+            remaining = size
+            while remaining:
+                chunk = image.read(min(1024 * 1024, remaining))
+                require(chunk, "incomplete_artifact")
+                output.write(chunk)
+                remaining -= len(chunk)
+            output.write(b"\nendstream\nendobj\n")
             content = ("q\n%d 0 0 %d 0 0 cm\n/Im0 Do\nQ\n" % (width, height)).encode("ascii")
             object_bytes(
                 image_number + 1,
@@ -494,8 +502,110 @@ def write_pdf(files, directory, pages):
         os.fsync(output.fileno())
 
 
+def sampled_pdf_images(directory, pages):
+    for page, width, height in pages:
+        with open_original(directory, page["file"].split("/")[1]) as image:
+            yield image, os.fstat(image.fileno()).st_size, width, height, "DeviceRGB"
+
+
+def read_native_file(directory, name, limit):
+    with open_original(directory, name) as source:
+        info = os.fstat(source.fileno())
+        require(
+            info.st_uid == os.geteuid() and info.st_mode & 0o777 == 0o600
+            and info.st_nlink == 1 and info.st_size <= limit,
+            "invalid_native_slide_file",
+        )
+        data = source.read(info.st_size + 1)
+        require(len(data) == info.st_size, "incomplete_artifact")
+        return data
+
+
+def native_pdf_images(directory, rows):
+    total_bytes = 0
+    names = set()
+    for row in rows:
+        mime = row.get("content_type")
+        extension = {"image/jpeg": "jpg", "image/png": "png"}.get(mime)
+        require(extension is not None, "invalid_native_slide_index")
+        path = row.get("file")
+        match = re.fullmatch(r"native-slides/(slide-([0-9]{4})\." + extension + r")", path or "")
+        require(match and 1 <= int(match[2]) <= len(rows) and match[2] not in names,
+                "invalid_native_slide_index")
+        names.add(match[2])
+        name = match[1]
+        data = read_native_file(directory, name, MAX_JPEG_BYTES)
+        require(
+            row.get("bytes") == len(data) and row.get("sha256") == hashlib.sha256(data).hexdigest(),
+            "native_slide_binding_failed",
+        )
+        codec = av.CodecContext.create("mjpeg" if extension == "jpg" else "png", "r")
+        codec.thread_count = 1
+        codec.options = {"max_pixels": str(MAX_VIDEO_PIXELS), "err_detect": "explode"}
+        frames = codec.decode(av.Packet(data))
+        require(len(frames) == 1, "invalid_native_slide_image")
+        frame = frames[0]
+        width, height = frame.width, frame.height
+        check_dimensions(width, height)
+        color_space = "DeviceRGB"
+        if extension == "png":
+            # The PDF page is white. Flatten transparency at the output image size.
+            out_width, out_height = jpeg_dimensions(width, height)
+            rgba = frame.reformat(width=out_width, height=out_height, format="rgba").to_ndarray()
+            alpha = rgba[:, :, 3:4].astype(np.uint16)
+            rgb = (rgba[:, :, :3].astype(np.uint16) * alpha + 255 * (255 - alpha) + 127) // 255
+            data, width, height = encode_jpeg(av.VideoFrame.from_ndarray(rgb.astype(np.uint8), format="rgb24"))
+        elif frame.format.name == "gray":
+            color_space = "DeviceGray"
+        elif frame.format.name not in {
+            "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "yuvj411p",
+            "yuv420p", "yuv422p", "yuv444p", "yuv440p", "yuv411p", "gbrp",
+        }:
+            data, width, height = encode_jpeg(frame)
+        total_bytes += len(data)
+        require(total_bytes <= MAX_STAGE_JPEG_BYTES, "output_limit")
+        with io.BytesIO(data) as image:
+            yield image, len(data), width, height, color_space
+
+
+def export_native_slides(root, files, index_sha256):
+    directory = os.open(
+        NATIVE_SLIDES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root,
+    )
+    try:
+        info = os.fstat(directory)
+        require(info.st_uid == os.geteuid() and info.st_mode & 0o777 == 0o700, "invalid_directory")
+        index = read_native_file(directory, "index.json", 512 * 1024)
+        require(hashlib.sha256(index).hexdigest() == index_sha256, "native_slide_index_binding_failed")
+        manifest = json.loads(
+            index,
+            object_pairs_hook=unique_object,
+            parse_constant=reject_constant,
+        )
+        require(type(manifest) is dict and manifest.get("result") in {"downloaded", "partial"},
+                "invalid_native_slide_index")
+        rows = manifest.get("slides")
+        require(type(rows) is list and 0 < len(rows) <= MAX_SLIDES, "invalid_native_slide_index")
+        pages = []
+        previous = 0
+        for row in rows:
+            require(type(row) is dict, "invalid_native_slide_index")
+            elapsed_ms = row.get("elapsed_ms")
+            require(type(elapsed_ms) is int and previous <= elapsed_ms <= 2**64 - 1,
+                    "invalid_native_slide_index")
+            previous = elapsed_ms
+            pages.append({"file": row.get("file"), "elapsed_ms": elapsed_ms})
+        write_pdf(files, len(rows), native_pdf_images(directory, rows))
+        return {"pdf": "slides.pdf", "pages": pages, "basis": "classroom_native_slide_images",
+                "complete": manifest["result"] == "downloaded"}
+    finally:
+        os.close(directory)
+
+
 def export_presentation(root, request, files):
     selection = request["presentation"]
+    if "native_slides" in selection:
+        return export_native_slides(root, files, selection["index_sha256"])
     # Reuse of the primary track requires the caller's explicit replay choice.
     if not selection.get("same_replay_track") and selection["video_stream"] == request["camera_video"]:
         require(selection["file"] != request["original"], "track_not_distinct")
@@ -549,7 +659,7 @@ def export_presentation(root, request, files):
             last_signature = candidate[0]
             candidate = None
     require(pages, "no_stable_slides")
-    write_pdf(files, directory, pages)
+    write_pdf(files, len(pages), sampled_pdf_images(directory, pages))
     return {
         "pdf": "slides.pdf", "pages": [page for page, _, _ in pages],
         "sample_interval_seconds": SLIDE_SAMPLE_SECONDS,

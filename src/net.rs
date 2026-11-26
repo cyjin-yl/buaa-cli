@@ -90,6 +90,7 @@ pub(crate) const SPOC_ROOT_URL: &str = "https://spoc.buaa.edu.cn/";
 pub(crate) const SPOC_ENTRY_URL: &str = "https://spoc.buaa.edu.cn/spocnew/";
 pub(crate) const CLASSROOM_ORIGIN: &str = "https://classroom.msa.buaa.edu.cn";
 pub(crate) const CLASSROOM_TRANSCRIPT_PATH: &str = "/courseapi/v3/web-socket/search-trans-result";
+pub(crate) const CLASSROOM_PPT_PATH: &str = "/pptnote/v1/schedule/search-ppt";
 const CLASSROOM_ROBOTS_URL: &str = "https://classroom.msa.buaa.edu.cn/robots.txt";
 /// Bounded server-directed hops on the session-bound transcript read. A
 /// redirect beyond this count ends the chain and is refused like any other
@@ -106,6 +107,9 @@ pub(crate) fn classroom_json_mime(content_type: Option<&str>) -> bool {
 }
 
 fn classroom_source_url_allowed(url: &Url) -> bool {
+    if url.path() == CLASSROOM_PPT_PATH {
+        return classroom_ppt_query_allowed(url);
+    }
     let required = match url.path() {
         "/courseapi/v3/portal-home-setting/get-sub-info" => 0b111,
         "/courseapi/v3/multi-search/get-sub-detail" => 0b010,
@@ -132,6 +136,45 @@ fn classroom_source_url_allowed(url: &Url) -> bool {
         seen |= bit;
     }
     seen == required
+}
+
+pub(crate) fn classroom_ppt_guid(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn classroom_ppt_query_allowed(url: &Url) -> bool {
+    let mut seen = [false; 5];
+    for pair in url.query().unwrap_or_default().split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let index = match key {
+            "course_id" => 0,
+            "sub_id" => 1,
+            "resource_guid" => 2,
+            "page" => 3,
+            "per_page" => 4,
+            _ => return false,
+        };
+        let valid = if key == "resource_guid" {
+            classroom_ppt_guid(value)
+        } else {
+            value.len() <= 20
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+                && value.parse::<u64>().is_ok_and(|number| {
+                    number > 0 && (index < 3 || number <= 512)
+                })
+        };
+        if seen[index] || !valid {
+            return false;
+        }
+        seen[index] = true;
+    }
+    seen == [true; 5]
 }
 
 fn classroom_transcript_url_allowed(url: &Url) -> bool {
@@ -1281,7 +1324,7 @@ impl ClassroomClient {
         )
     }
 
-    /// Cache-first, session-isolated reads of the two reviewed lesson-source
+    /// Cache-first, session-isolated reads of the reviewed lesson-source
     /// APIs. A source can change; admission still runs under the same lease
     /// before the new bytes replace its cached snapshot.
     pub(crate) fn get_source<T>(
@@ -1298,6 +1341,26 @@ impl ClassroomClient {
             Some(&self.cookie),
             |_, _| false,
             move |r, _| process(r),
+        )
+    }
+
+    /// Retain a native slide index only when its lesson and rows were admitted.
+    pub(crate) fn get_ppt_index<T>(
+        &self,
+        url: &Url,
+        persist: impl Fn(&T) -> bool,
+        process: impl FnOnce(&Response) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if url.path() != CLASSROOM_PPT_PATH || !classroom_ppt_query_allowed(url) {
+            return Err(invalid_url());
+        }
+        self.source.get_with_persistence(
+            url,
+            false,
+            Some(&self.cookie),
+            |_, _| false,
+            |value, _| persist(value),
+            move |response, _| process(response),
         )
     }
 }
@@ -4477,6 +4540,36 @@ mod tests {
 
     fn classroom_track(response: &Response) -> Result<Result<serde_json::Value, Error>, Error> {
         crate::recordings::subtitles::process_http(response, "42", "")
+    }
+
+    #[test]
+    fn classroom_ppt_route_requires_the_lesson_and_bounded_page_on_the_classroom_origin() {
+        let base = format!("{CLASSROOM_ORIGIN}{CLASSROOM_PPT_PATH}");
+        let query = "course_id=7&sub_id=42&resource_guid=abc123&page=1&per_page=100";
+        let valid = Url::parse(&format!("{base}?{query}")).unwrap();
+        assert!(classroom_source_url_allowed(&valid));
+        assert!(SourceProfile::Classroom.validate_url(&valid).is_ok());
+        assert!(!classroom_transcript_url_allowed(&valid));
+        let fixture = Fixture::new();
+        let server = Server::new(|_, _| panic!("invalid PPT route reached the network"));
+        let client = fixture.classroom_client(CacheMode::PreferCache, &server, "session=synthetic");
+        for invalid in [
+            valid.as_str().replace("classroom.msa", "resource.msa"),
+            valid.as_str().replace("https://", "http://"),
+            format!("{valid}#fragment"),
+            format!("{valid}&page=2"),
+            format!("{valid}&token=extra"),
+            format!("{valid}&"),
+            valid.as_str().replace("course_id=7&", ""),
+            valid.as_str().replace("sub_id=42", "sub_id=-1"),
+            valid.as_str().replace("abc123", "a%2Fb"),
+            valid.as_str().replace("page=1&", "page=0&"),
+            valid.as_str().replace("per_page=100", "per_page=513"),
+        ] {
+            let target = Url::parse(&invalid).unwrap();
+            assert!(client.get_source(&target, |_| Ok(())).is_err());
+        }
+        assert_eq!(server.count(), 0);
     }
 
     #[test]
