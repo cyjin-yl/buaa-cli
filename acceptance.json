@@ -413,7 +413,7 @@
     {
       "id": "enrol",
       "title": "Undergraduate/postgraduate course selection/drop",
-      "status": "pending",
+      "status": "partial-offline",
       "acceptance": "Preview typed intent, idempotent commit and postcondition; no autonomous grabs.",
       "evidence": {
         "candidate_offline": "Thirteen synthetic CLI admission cases passed. Three additional synthetic Session cases exercised probe/list/verify privacy-fact gating and original-lease settlement, including an exact-target postcondition that remains unknown.",
@@ -438,9 +438,15 @@
         "session_candidate_offline": "The PR #181 release gate passed: 1556 library tests passed, 3 ignored, and all integration suites passed. The release CLI refused CAS input without --online. An isolated governor regression exercised the post-CAS request gap and expiry refusal at the selected reader. Independent review confirmed the pacing fix.",
         "issued_cookie_screening": "The selected GET screens declarable response cookies alongside transmitted credentials while admitting a clean projection. Unreviewable declarations and credential echoes withhold the response. Issued cookies remain scoped to the response inspection. Fresh authenticated HTTPS deployment proof is open.",
         "commit_contract_offline_2026_11_02": {
-          "command": "buaa enrol --offline (stdin: operation=commit, typed intent, confirmation digest, previous_ledger)",
+          "command": "buaa enrol (stdin: operation=commit, typed intent, confirmation digest, previous_ledger)",
           "observed": "Offline confirmed idempotent commit contract implemented and proven: 38 enrol library tests pass, including confirmed_commit_admits_a_matching_digest (re-derives the digest from the caller's own typed intent, admits the idempotency key through the caller-owned ledger, receipt reports remote_request=false, commit_success=null, enrol_postcondition_known=false), confirmed_commit_refuses_a_digest_drift, confirmed_commit_duplicate_requires_reconfirmation, and commit_command_dispatch_is_offline_and_schema_declares_it (the offline dispatch path needs no session; the schema declares the commit operation, the ledger input and the commit_admitted result). The contract re-validates the typed intent, refuses a digest drift before any ledger write, and admits a duplicate key only with explicit reconfirmation. No remote request is sent and no enrollment verdict is produced, so a local admission is never a remote enrollment.",
           "remaining": "The bounded offline commit contract is implemented. The remaining live gap is a production authenticated IEAS transport (the integration must call run_with_enrol with explicit stdin session material), an authenticated account, the current selected-course contract and an authoritative enrollment postcondition. Writes remain blocked against any live source until those are established."
+        },
+        "typed_ieas_commit_2026_11_26": {
+          "scope": "IEAS previews and admitted commits carry an application_scope that names the IEAS application and states that its identifiers and sessions are not interchangeable with yjsxk's. An IEAS intent whose page_xnxq disagrees with its typed term is refused with a stated reason; the historical two-year spelling is unsupported and is never converted. IEAS preview, drop_preview and commit refuse session_cookie, and a commit that mixes yjsxk identifiers into an IEAS intent is refused.",
+          "postcondition": "An admitted commit or reconfirmation reports postcondition unknown, remote_request false and commit_success null. The command input refuses a caller-supplied postcondition, so a receipt cannot assert an outcome it did not observe.",
+          "verification": "Integrated and run: 43 enrol library cases and 6 cases in tests/enrol_contract.rs passed, with the 13 existing enrol CLI admission cases unchanged.",
+          "remaining": "Current strict-HTTPS IEAS binding, authenticated account identity, the yjsxk CAS session path against the deployment and an authoritative selected-state readback remain unverified. Live mutation remains blocked."
         }
       },
       "sources": [
@@ -454,7 +460,7 @@
     {
       "id": "evaluation",
       "title": "Teaching evaluations",
-      "status": "pending",
+      "status": "partial-offline",
       "acceptance": "Owner-authored answers with preview, typed confirmation and idempotency.",
       "evidence": {
         "live_observation_2026_11_17": {
@@ -497,6 +503,13 @@
           "change": "A single deliberate operator authentication attempt reached the SPOC evaluation relying party. The shared CAS sign-on succeeded and issued the CASTGC and PJXTINCO cookies, and the relying party's ticket endpoint https://spoc.buaa.edu.cn/pjxt/cas then answered HTTP 500 with the application's own JSON envelope {\"code\":200,...,\"content\":{\"status\":500,\"error\":\"Internal Server Error\",\"path\":\"/pjxt/cas\"}}. Re-navigating to https://spoc.buaa.edu.cn/pjxt/ showed the unauthenticated landing page, so no evaluation application session was established; a direct GET of /pjxt/cas without a ticket answers 302 to the SSO login, so the 500 is reached only with a valid ticket.",
           "proof": "The failure is attributed to the relying party, not to the credential: the sign-on service had already accepted the credential before the relying party failed its own side of the exchange. The shared session layer reports the outcome as relying_party_error and settles the durable lease as an observed HTTP 500 rather than a rejected credential, so neither a retry nor a credential fallback is offered.",
           "scope": "Whether the 500 is a transient outage or a standing misconfiguration of the relying party is not established. No live evaluation read, task binding, owner-authored answer, submission or postcondition has been observed against the SPOC evaluation origin."
+        },
+        "offline_regression_review_2026_11_26": {
+          "change": "Added regression tests for the HTTP 500 JSON-envelope refusal, a revised answer presented with the old preview digest, a missing answer, and a supplied session cookie. Existing coverage already checks that a duplicate is refused without explicit reconfirmation.",
+          "review": "The relying-party classifier and its caller, the dispatcher and the schema were inspected. An HTTP 500 from the ticket endpoint is classed as relying_party_error, is settled as an HTTP failure without credential rejection or automatic retry, and returns before any task inventory is read, so it can become neither an empty inventory nor a lockout. revise_pattern is a disabled remote operation; revised owner answers use the local prepare path and need a fresh digest.",
+          "course_identity": "A supplied course rwh must equal the submission metadata rwh that the preview digest already covers, so changing only the course rwh is refused. Postcondition readback derives the questionnaire query and matching identity from the digest-covered pjjglist metadata and requires a present, usable rwh on both sides of the match. The digest and ledger-key formulas are unchanged, and stored ledgers remain valid.",
+          "verification": "Integrated and run: evaluation library cases, the tests/evaluation_ticket_envelope.rs case and the shared relying-party classifier case all passed. The ticket-500 settlement regression exercises an isolated authentication lease and asserts zero task-reader invocations; the envelope fixture covers the business reader only.",
+          "live_blocker": "Two successful CAS sign-ons ended in a relying-party HTTP 500 before any evaluation read. The live mutation contract and authorized postcondition remain unverified."
         }
       },
       "sources": [
@@ -521,15 +534,20 @@
         "session_pagination_and_gpa": "Read at most three 200-row pages and retain up to 512 source rows. Page facts and completeness reasons distinguish bounds and inconsistent declarations. GPA and baseline save accept a complete marks_session result with caller-supplied policy, mapping KCMC/CJ/XF and preserving the requested term.",
         "session_candidate_offline": "The release offline gate passed: 1556 library tests passed, 3 ignored, and all integration suites passed. The release CLI returned disabled with network_performed=false for a disabled read. A screened parser fallback retained the exact original response bytes in the offline regression.",
         "tests": "cargo test --locked --offline: marks tests passed (weighted GPA table+formula, failure exclusion, null GPA, structured added/removed/changed diff with gpa delta, stored-baseline round-trip diff, baseline idempotency round-trip, policy provenance required, gap/overlap/duplicate/zero-credit/score-over-100/error-echo rejected, same-id policy content change rejected, finite-credit overflow bound rejected); a CLI umask regression confirms 0600 after new and changed baseline saves; clippy 0 warnings; fmt clean.",
-        "scope": "Deterministic offline GPA and change-monitoring engine. The grade-point policy is caller-supplied with mandatory id/source provenance (table or formula) so no policy is guessed or embedded; credit arithmetic uses an explicit finite safety ceiling and rejects overflow before output construction; the shared governor enforces the >=15-minute background polling cadence for any future campus reads.",
+        "scope": "Deterministic offline GPA and change-monitoring engine. The grade-point policy is caller-supplied with mandatory id/source provenance (table or formula) so no policy is guessed or embedded; credit arithmetic uses an explicit finite safety ceiling and rejects overflow before output construction. The shared governor's configurable background floor is 3000 ms; the 900000 ms interval seen in preserved runtimes is a configured value, not an enforced minimum.",
         "smoke": "Real CLI: table policy {92/4cr,78/2cr,59/3cr} -> gpa 3.6667, counted 6.0, total 9.0, failed course excluded; baseline create/unchanged/changed under umask 0022 with mode 0600 verified; unsafe parent, symlink, irregular target and overflow inputs fail closed; no campus grades were read.",
         "invalid_baseline_native_2026_11_05": "Before repair an invalid comparison baseline returned exit 0 with a successful GPA and a nested diff error. The actual repaired marks gpa command returns top-level invalid_input, exit 2 and no GPA; removing the invalid baseline from the same synthetic input preserves the valid exit-0 calculation. Full offline tests also passed.",
         "review_issues": [
           "https://github.com/cyjin-yl/buaa-cli/issues/22",
           "https://github.com/cyjin-yl/buaa-cli/issues/25"
-        ]
+        ],
+        "monitor_offline_2026_11_26": {
+          "implementation": "`buaa marks monitor` compares a complete marks_session result for the saved baseline's term with that baseline. Under an unchanged policy it reports added, removed and changed courses with the GPA delta; when the policy id or scoring rules differ it reports policy_changed and emits no grade projection; inside its own 900000 ms floor, measured from the baseline's saved timestamp, it reports too_soon with the remaining wait. A complete result with no projected rows is reported as complete_empty. Incomplete and failed reads are refused rather than diffed. The monitor schedules no reads and never advances the comparison point.",
+          "verification": "Integrated and run: 21 marks library cases and all 15 cases in tests/marks_monitor.rs passed, including the binary64 policy round-trip, the exact-credit grade change, the contradictory-pagination refusal and the three saved-baseline refusals.",
+          "remaining": "Automatic collection remains open. A live multi-page graduate result, the undergraduate source contract and an official grade-point policy are unverified."
+        }
       },
-      "blocker": "The native graduate GSMIS path reached xscjcx and returned an empty complete result for the authorized account. A live multi-page result, the undergraduate source contract, an official grade-point policy and automated change monitoring remain open."
+      "blocker": "The native graduate GSMIS path reached xscjcx and returned an empty complete result for the authorized account. A live multi-page result, the undergraduate source contract, an official grade-point policy and automated collection remain open; offline comparison against a saved baseline is implemented."
     },
     {
       "id": "timetable-ug",
@@ -658,7 +676,7 @@
     {
       "id": "checkin",
       "title": "Classroom QR/direct check-in",
-      "status": "pending",
+      "status": "partial-offline",
       "acceptance": "Owner-present, authorized current session only, preview and confirmed idempotent commit.",
       "evidence": {
         "live_observation_2026_11_17": {
@@ -693,6 +711,12 @@
           "classification": "handoff_contract_mismatch after a successfully followed ticket callback",
           "discrimination": "The hypothesis that the application issues loginName after it validates a returned ticket is refuted on this deployment: following the ticket callback once produces no loginName. The relying party does not perform the loginName handoff the module's terminal-credential contract requires.",
           "scope": "No loginName-bound session, owner presence, authorized lesson, durable idempotent commit or postcondition was obtained; no check-in mutation was attempted; status stays pending. A second 8346 redirect without loginName, an external redirect, or a redirect without a ticket remains refused without further requests, and the durable lease settles without latching or retrying."
+        },
+        "schedule_postcondition_and_handoff_2026_11_26": {
+          "postcondition": "Attendance is established only by a schedule read in which exactly one row matches the lesson and carries signStatus 1. A submit acknowledgment alone cannot establish it: a business-failure acknowledgment does not override a signed schedule, and a business-success acknowledgment with no signed row leaves the postcondition unknown.",
+          "handoff": "A handoff_contract_mismatch outcome now carries handoff_detail, the static description of the actual cause as classified by the shared session layer. The recorded live case is one of them: the ticket callback was answered once and no loginName redirect followed. Other causes share the code and carry their own description, including a missing, empty, duplicated or wrong-port loginName, some of which are refused before any callback is fetched. It stays distinct from a credential rejection and from a CAPTCHA, which emit no such detail.",
+          "verification": "Integrated and run: 32 checkin library cases, both tests/checkin_contract.rs cases and the shared iClass callback-sequence case passed.",
+          "scope": "No campus request or attendance submission was performed. Live session binding and attendance submission remain unverified."
         }
       },
       "sources": [
@@ -825,6 +849,12 @@
           "observed": "HTTP/2 302 with Location https://sso.buaa.edu.cn/login?noAutoRedirect=true&service=https%3A%2F%2Fbykc.buaa.edu.cn%2Fsscv%2Fcas%2Flogin ; TLS verification result 0, endpoint IP 10.254.15.1.",
           "significance": "The live redirect target equals the source constant BYKC_CAS_SERVICE (src/recordings/session.rs:45) byte-for-byte.",
           "scope": "Deployment identity only. No credential, session, token or read."
+        },
+        "mutation_contract_offline_2026_11_26": {
+          "implementation": "preview_write accepts typed owner-present select, cancel and check_in intents, requires an explicit owner-presence assertion, names the five operation contracts that are still missing and returns committable false. No commit operation exists, so no mutation can be prepared for sending.",
+          "reconciliation": "reconcile_course_id on a chosen or semester_courses read derives membership from what the read shows. A complete chosen list reports enrolled or not_enrolled within the requested date window. An incomplete read reports unknown. A semester listing always reports unknown, because a list of offered courses is not evidence of enrolment. The read's original pagination and completeness facts are preserved unless the final screening guard finds a credential-shaped value, in which case carrying scalars become null, member names stay fixed, and the read reports credential_echo as incomplete.",
+          "verification": "Integrated and run: all 59 Boya library cases and both tests/boya_empty_token.rs cases passed, including the reconciliation withholding of a token, a password and an issued cookie id, the date-window requirement for a negative result, the dual-token-source refusal, the unreviewable-cookie terminal and the pagination-scalar withholding.",
+          "live_acceptance_upgraded": false
         }
       },
       "blocker": "The authorized semester-course observation preceded the repaired response-cookie path and returned unavailable exit 7 without a list. Offline cookie admission and escaped-literal privacy are now proved, but a post-repair admitted decoded live payload and complete source-declared pagination remain unverified. Offline totals/source-preservation repairs do not establish live completeness; select/cancel still need an authoritative endpoint, exact operation data and verified postconditions.",
@@ -889,7 +919,7 @@
     {
       "id": "electricity",
       "title": "Electricity query/alerts",
-      "status": "pending",
+      "status": "partial-offline",
       "acceptance": "Authorized meter balance and cached threshold transitions; polling at least 15 minutes.",
       "evidence": {
         "candidate_offline": "Three synthetic integration cases and a separate native consumer exercised literal identifier and numeric-history source types; scoped source review found no new concrete issue.",
@@ -903,6 +933,12 @@
           "command": "buaa electricity (offline) with explicit meter binding, threshold and interval",
           "observed": "The offline observation contract is complete: observe_threshold persists the caller-supplied balance, its threshold, the observation timestamps and the digest of the caller key in the private directory (0700/0600) under a per-key local lock, and returns the threshold transition. A background observation inside the 900-second polling floor is refused before any state change. The meter binding is mandatory and an account identity is never inferred into one. No remote request is made and no raw directory body is published; the per-key window is a local cache for one caller key, not the shared account governor.",
           "live_blocker": "The unauthenticated upstream directory exposes other people's card and meter data, so no remote request is made and no raw directory body is published. The live meter balance read remains blocked by the directory-privacy design boundary: an independently authorized scoped meter source, or a reviewed privacy-safe probe contract, is required before any remote implementation can be enabled."
+        },
+        "offline_poll_2026_11_26": {
+          "implemented": "operation poll takes an explicit meter binding, a caller-supplied balance and threshold in kWh, and a Unix-millisecond observation time. It reuses the private locked cache to enforce a 900000 ms minimum interval per meter and shares one state file per meter key with observe_threshold, refuses duplicate and out-of-order timestamps including a poll older than the latest recorded observation, and reports each threshold crossing once. A refused reading leaves the previous observation intact.",
+          "online": "A valid --online request returns a structured blocked result with a machine-readable reason before the command opens private storage or contacts a source.",
+          "verification": "Integrated and run: 45 electricity library cases, both tests/electricity_poll.rs cases and all three tests/electricity_rawvalue_admission.rs cases passed, including the identical-binary64-threshold crossing across separate processes, one shared state file across the poll and observe_threshold entry points for the same meter key, and the post-rename sync-failure outcome.",
+          "live_blocker": "Authorized meter-scoped balance retrieval requires a reviewed service contract. The cache holds no historical readings to project."
         }
       },
       "sources": [
@@ -1050,7 +1086,14 @@
           "scope": "The correct OAuth path for this deployment is not established; the module's authorization_url stays unverified against the live service and no drive read or write was performed."
         },
         "source_research": "Pinned public AnyShare clients declare candidate OAuth and transfer requests but disagree on collision-policy values and do not establish the current BUAA deployment, pagination completeness or mutation postconditions.",
-        "remaining": "Normalized numeric credential echoes were reproduced and withheld in synthetic admission and operator-supplied CLI cases; scoped source review found no further issue. OAuth authorization is now admitted as a private random single-consumption binding (HMAC-SHA256 over host, CSRF, challenge and nonce) with a sealed in-memory token exchange sink whose token never reaches output, argv or log; the password-encryption exchange path, directory listing (attribute/order contract), transfer integrity and mutation postconditions remain unverified."
+        "remaining": "Normalized numeric credential echoes were reproduced and withheld in synthetic admission and operator-supplied CLI cases; scoped source review found no further issue. OAuth authorization is blocked: auth_url refuses before it issues a URL or arms state, because the deployment's state handoff is unconfirmed. The private single-consumption binding (HMAC-SHA256 over host, CSRF, challenge and nonce) and the sealed in-memory token exchange sink remain implemented, and consuming a binding saved by an earlier version is still supported. The password-encryption exchange path, directory listing (attribute/order contract), transfer integrity and mutation postconditions remain unverified.",
+        "offline_contract_implementation_2026_11_26": {
+          "oauth": "The recorded entry is /anyshare/oauth2/login and the recorded return is /anyshare/oauth2/login/callback carrying code, scope and state, answered HTTP 400. The evidence does not establish that the browser flow preserves a CLI-generated state, so auth_url refuses a supplied challenge with deployment_state_handoff_unconfirmed before it issues a URL or arms any state. The earlier /login/oauth path, which the deployment answered 404, is no longer built. consume checks the observed HTTPS callback path and keeps the private state check and sealed code handling. Arming and consumption now sync the state file before the sealed result is returned; consumption whose truncation durability cannot be confirmed reports oauth_state_consumption_uncertain.",
+          "mutation_admission": "preview with an observation binds the typed intent, the parent revision, the source and target identities, the declared SHA-256 values and object presence. Offline commit recomputes the digest and uses an exclusive local marker to admit the preview once. Its receipt reports mutation_performed false and remote_postcondition unknown.",
+          "pagination": "audit_pages reports a missing continuation page, a repeated cursor or another broken chain as incomplete. Receipts carry counts and omit opaque cursor values.",
+          "verification": "Integrated and run: 31 Drive library cases and all three tests/drive_numeric_secret.rs cases passed, including the concurrency case where two consumers of one saved binding contend and exactly one seals the code and the consumption-durability refusal.",
+          "scope": "Operator-supplied observations and retained pages. No campus request, remote write or verified remote postcondition. The deployed API base, remote pagination, transfers, mutation idempotency and postconditions remain unverified."
+        }
       },
       "sources": [
         "https://github.com/xdedss/dist_bhpan",
@@ -1203,7 +1246,7 @@
     {
       "id": "os-lab",
       "title": "Authorized OS-lab jumpserver",
-      "status": "pending",
+      "status": "partial-offline",
       "acceptance": "Known authenticated jump contract with explicit authorized SSH/git workflow.",
       "sources": [
         "https://github.com/TheBloodthirster/BUAA_Course_Sharing",
@@ -1220,11 +1263,18 @@
           "scope": "The module's pinned host does not exist in public DNS; any live JumpServer/Koko session now requires the WebVPN path plus a CAS credential, and no authorized SSH/git workflow has been established."
         },
         "workflow_contract_offline_2026_11_02": {
-          "command": "buaa os-lab workflow --offline (stdin: host + authorization_scope)",
+          "command": "buaa os-lab workflow (stdin: host + authorization_scope)",
           "observed": "Offline explicit authorized SSH/git workflow implemented and proven: the workflow operation takes a caller-claimed authorization scope (distinct step identifiers 1..7) and returns an ordered seven-step decision table. Each step carries claimed (the caller's assertion), authorized (the claim carried through), verified (always false offline, since no invocation can verify a remote permission) and a fixed rationale. Status distinguishes no_claims / fully_claimed_unverified / partially_claimed_unverified. The seven boundary strings are shared with the plan's required_parameters so a decision table and a plan cannot drift apart. The operation is offline-pure: executed=false, network_access=false, requests_performed=0, writes_performed=0, submission_supported=false, and submission member names are refused with the stated reason before any value is read.",
           "schema": "input oneOf now declares read, plan and workflow; workflow input requires host=buaaos.studio and an authorization_scope array of unique integers 1..7; output requires result=workflow, status, host, tls_verification, decision_table (7 items), authorization_scope, confirmation_scope, network_access, requests_performed, writes_performed and submission_supported."
         },
-        "remaining": "The offline explicit authorized SSH/git workflow contract is implemented. The remaining live gap is the verified jump contract itself: a real JumpServer/Koko authenticated session, the reviewed historical helper protocol or native SMUX transport, host-key verification, SSH authentication, repository authorization and the exact Git operation permission, none of which an offline workflow invocation can verify."
+        "remaining": "The offline explicit authorized SSH/git workflow contract is implemented. The remaining live gap is the verified jump contract itself: a real JumpServer/Koko authenticated session, the reviewed historical helper protocol or native SMUX transport, host-key verification, SSH authentication, repository authorization and the exact Git operation permission, none of which an offline workflow invocation can verify.",
+        "plan_validation_offline_2026_11_26": {
+          "plan_honesty": "connection_plan keeps its historical tunnel encoding and its existing fields, and additionally reports plan_usable_as_is false with the reason pinned_jump_host_observed_nxdomain and the recorded host_reachability observation of 2026-11-16, sourced as a recorded observation that was not re-probed. The workflow reports the same route blocker. A preview no longer reads as an executable plan.",
+          "validate": "os-lab validate compares a supplied SSH peer with an out-of-band host-key binding for the exact destination address and port, and accepts only ls-remote, clone and fetch for the exact requested repository. It reports a specific refusal for an unpinned jump host, a missing or invalid pin, a missing or mismatched peer identity and a non-allowlisted operation, and emits no connection instructions. Its decision table keeps operator claims distinct from verification.",
+          "schema": "The schema now declares a fourth operation, validate, under operations.validate. Both the input and output aggregates contain four operations, including validate. Peer schemas admit string key_type and fingerprint values so the documented pin and fingerprint refusals can be produced; the validation output binds inputs_validated, supplied_peer_matches_pin and host_reachability to the constants the producer emits for each reason; and target_port documents the decoder's lexical integer requirement.",
+          "verification": "Integrated and run: 31 os_lab library cases and all six tests/os_lab_plan.rs cases passed, including the map-only refusal for positional peer keys and Git intent, and the documented refusal inputs the aggregate schema now admits.",
+          "scope": "Offline input validation and claim reporting. Live peer authentication, route availability and repository authorization remain unverified."
+        }
       }
     },
     {
@@ -1257,8 +1307,15 @@
           "remaining": "Need a current TLS-validated authenticated session path, assignment/problem identity contract, secure submission method/fields and an authoritative accepted-submission postcondition distinct from HTTP 200. No current judge probe, authentication or submission was performed. Connection failures previously observed for other campus hosts are not evidence of judge availability."
         },
         "submit_contract_offline_2026_11_02": {
-          "command": "buaa coursegrading submit --offline (stdin: coursegrading submit_request)",
+          "command": "buaa coursegrading submit (stdin: coursegrading submit_request)",
           "observed": "Offline confirmed-submission contract implemented and proven: 24 coursegrading library tests pass, including confirmed_submission_admits_an_immutably_matching_preview (multipart body decoded back and re-checked, boundary=buaa-<digest>, idempotency key equals the ledger derivation), confirmed_submission_refuses_a_digest_drift, confirmed_submission_duplicate_requires_reconfirmation and schema_declares_the_submit_operation_and_output. The receipt keeps remote_request=false, submission_success=null, submission_verdict_known=false and accepted_postcondition_known=false, so the contract proves local admission and idempotency only, never a remote acceptance. The full offline gate passes every library and integration target."
+        },
+        "submit_identity_postcondition_contract_2026_11_26": {
+          "supersedes": "submit_contract_offline_2026_11_02 above. Its flat submit input and public SubmitRequest are removed, so there is one submission entry point and no older route around the identity binding.",
+          "implemented": "coursegrading submit takes the saved preview receipt and a separately confirmed target. It compares the course, assignment and problem ids before opening the file, rechecks the receipt and the source bytes, and requires explicit reconfirmation for a duplicate ledger key.",
+          "postcondition": "The classifier has five states. A terminal verdict needs exactly one authoritative observation matching the target, the ledger key and the current attempt. Offline submission preparation reports not_submitted, and the status reader always reports the submission postcondition as unknown.",
+          "probe_policy": "The HTTPS probe still withholds a response that issues a session cookie, and for that response exposes only transport and body metadata: it has no reviewed structured login-page projection to release. A challenge-free response that issues no cookie may instead include the original bytes as raw_base64.",
+          "verification": "Integrated and run: 24 coursegrading library cases, all seven tests/coursegrading_contract.rs cases and the two existing coursegrading CLI cases passed. A CLI case pins the exit codes, so a changed identity or a drifted digest reports invalid_input exit 2 and a duplicate reports conflict exit 9 instead of a retryable outage."
         }
       },
       "remaining": "The confirmed idempotent submission contract is now implemented and offline-proven: the submit operation re-reads the on-disk source through the same strict file policy as preview, refuses the read when its digest no longer matches the caller-confirmed preview digest, builds the confirmed multipart payload from a second validated read, and admits it through the caller-owned idempotency ledger with explicit reconfirmation for duplicates. No remote request is sent and no submission verdict is produced: remote_request stays false, submission_success stays null, and the accepted-submission postcondition stays unknown, so a local admission is never a remote acceptance. The remaining live gap is a current TLS-validated authenticated session path, the assignment/problem identity contract, the secure submission method/fields and an authoritative accepted-submission postcondition distinct from HTTP 200."
@@ -1388,7 +1445,13 @@
         "review_issues": [
           "https://github.com/cyjin-yl/buaa-cli/issues/23",
           "https://github.com/cyjin-yl/buaa-cli/issues/24"
-        ]
+        ],
+        "credits_provenance_2026_11_26": {
+          "implementation": "Both offline calculators report catalog_source, policy_source and assertion_source. School 6 labels passing status and qualification fields as operator-supplied. Each unmet requirement lists courses that can contribute toward it from the available data; a listed course does not by itself close the deficit. School 8 names usable, unselected catalog courses; School 6 names qualifying operator-supplied courses without a passing attempt and reports catalog availability as null. Existing credit totals, duplicate handling and qualification thresholds are unchanged.",
+          "mismatch": "A declared catalog school or cohort that differs from the selected policy is refused. Existing inputs without a declaration use the command's scope, and School 8 also checks the embedded catalog's declaration.",
+          "verification": "Integrated and run: 11 credits library cases, all seven tests/credits_provenance.rs cases and the seven search cases that consume the embedded catalog passed.",
+          "remaining": "Authoritative 2020-cohort catalogs for either school, the applicable retake, substitution, waiver and overlap rules, and independent verification of operator assertions. The indexed School 6 plan carries a 2017 filename and the indexed School 8 plans are for the 2022 cohort, so neither establishes cohort-specific applicability."
+        }
       },
       "blocker": "School-6 reference arithmetic is implemented offline, but no authoritative full catalog or official retake/substitution/waiver/overlap contract has been verified. Operator classifications and qualifying attributes are not campus facts; status remains partial-offline, not completed graduation-policy acceptance."
     },

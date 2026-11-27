@@ -3,7 +3,7 @@
 //! is one request (no retries, pagination loops, or automatic CAS redirects).
 //! The `status` operation is a single bounded task-discovery read for one
 //! caller-supplied session; submission and pattern mutation stay refused.
-use crate::governor::{FollowupError, Governor, Outcome, RequestKind};
+use crate::governor::{FollowupError, Governor, Outcome, RequestKind, RequestLease};
 use crate::html::{ChallengeAssessment, assess_challenge_body};
 use crate::recordings::session as cas;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -844,6 +844,11 @@ pub fn prepare(intent: Intent, topics: &Value, pattern: &Pattern) -> Result<Prev
             return Err(Error::Invalid("submission metadata identity mismatch"));
         }
     }
+    if let Some(rwh) = intent.course.get("rwh")
+        && metadata.get("rwh") != Some(rwh)
+    {
+        return Err(Error::Invalid("submission metadata identity mismatch"));
+    }
     if metadata.get("pjmap") != result[0].get("pjmap") {
         return Err(Error::Invalid("pjmap mismatch"));
     }
@@ -1154,30 +1159,58 @@ impl Client {
         Err(Error::Invalid(MUTATION_BLOCKED))
     }
     pub fn verify_postcondition(&self, preview: &Preview) -> Result<bool, Error> {
-        let rows = parse_courses(&self.courses(&preview.intent.wjid)?)?;
-        postcondition(&preview.intent.course, &rows)
+        verify_preview_postcondition(preview, |wjid| self.courses(wjid))
     }
 }
+const COURSE_IDENTITY: [&str; 5] = ["rwid", "wjid", "kcdm", "bpdm", "rwh"];
+
+fn verify_preview_postcondition(
+    preview: &Preview,
+    fetch: impl FnOnce(&str) -> Result<Value, Error>,
+) -> Result<bool, Error> {
+    // These submission metadata fields are covered by the preview digest.
+    let metadata = preview
+        .body()
+        .pointer("/pjjglist/0")
+        .ok_or(Error::Invalid("invalid preview body"))?;
+    let rows = parse_courses(&fetch(text(metadata, "wjid")?)?)?;
+    let identity = ["wjssrwid", "wjid", "kcdm", "bprdm", "rwh"].map(|key| metadata.get(key));
+    Ok(postcondition_for_identity(identity, &rows))
+}
+
 pub fn postcondition(course: &Value, rows: &[Value]) -> Result<bool, Error> {
-    let matches: Vec<_> = rows
-        .iter()
-        .filter(|r| {
-            ["rwid", "wjid", "kcdm", "bpdm", "rwh"]
-                .iter()
-                .all(|k| r.get(*k) == course.get(*k))
-        })
-        .collect();
-    if matches.len() != 1 {
-        return Ok(false);
+    Ok(postcondition_for_identity(
+        COURSE_IDENTITY.map(|key| course.get(key)),
+        rows,
+    ))
+}
+
+fn postcondition_for_identity(
+    identity: [Option<&Value>; COURSE_IDENTITY.len()],
+    rows: &[Value],
+) -> bool {
+    let rwh = identity[4];
+    if !matches!(rwh, Some(Value::Number(_)))
+        && !matches!(rwh, Some(Value::String(s)) if !s.trim().is_empty())
+    {
+        return false;
     }
-    let row = matches[0];
+    let mut matches = rows
+        .iter()
+        .filter(|row| COURSE_IDENTITY.map(|key| row.get(key)) == identity);
+    let Some(row) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some() {
+        return false;
+    }
     let count = |k| {
         row.get(k).and_then(|v| {
             v.as_u64()
                 .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
         })
     };
-    Ok(matches!((count("ypjcs"),count("xypjcs")),(Some(a),Some(b)) if b>0 && a==b))
+    matches!((count("ypjcs"), count("xypjcs")), (Some(a), Some(b)) if b > 0 && a == b)
 }
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -1522,6 +1555,36 @@ struct SessionInput {
     operation: String,
     student: String,
 }
+
+fn cas_failure_outcome(code: &str) -> Option<Outcome<'static>> {
+    match code {
+        "auth_latched" => Some(Outcome::CredentialRejected),
+        "challenge_requires_human" => Some(Outcome::CaptchaRequired),
+        "relying_party_error" => Some(Outcome::Http {
+            status: 500,
+            retry_after: None,
+            challenge: false,
+            network_failure: false,
+        }),
+        "network_error" | "body_limit" => Some(Outcome::NetworkFailure),
+        _ => None,
+    }
+}
+
+fn settle_cas_failure(lease: RequestLease<'_>, failure: crate::net::Error) -> Error {
+    let settled = match cas_failure_outcome(failure.code) {
+        Some(outcome) => lease.finish(outcome),
+        None => lease.finish_without_request(),
+    };
+    match settled {
+        Ok(()) => Error::Local(format!(
+            "CAS handoff refused: {} ({}); no read was sent",
+            failure.code, failure.message
+        )),
+        Err(error) => Error::Local(error),
+    }
+}
+
 /// Drive the shared one-shot CAS chain for the SPOC evaluation relying party,
 /// then settle the known business outcome: one bounded authenticated read that
 /// reuses this module's existing byte-level admission through `Client`. The
@@ -1558,41 +1621,6 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
     let password = Zeroizing::new(request.password);
     let credentials = cas::SsoCredentials::new(username.as_str(), password.as_str())
         .map_err(|_| Error::Invalid("credentials are not admissible"))?;
-    let client = cas::http_client().map_err(|_| Error::Invalid("client initialization"))?;
-    let governor = Governor::open().map_err(Error::Local)?;
-    let mut lease = crate::net::acquire_kind(&governor, RequestKind::Authentication)
-        .map_err(|e| Error::Local(e.message.to_string()))?;
-    let authenticated = cas::authenticate_service(
-        &mut lease,
-        &client,
-        cas::CasService::Evaluation,
-        credentials,
-    );
-    let mut session = match authenticated {
-        Ok(session) => session,
-        Err(failure) => {
-            // Settle the durable attempt: an unsettled outcome blocks every
-            // later authentication until an offline operator review.
-            let settled = match failure.code {
-                "auth_latched" => lease.finish(Outcome::CredentialRejected),
-                "challenge_requires_human" => lease.finish(Outcome::CaptchaRequired),
-                "relying_party_error" => lease.finish(Outcome::Http {
-                    status: 500,
-                    retry_after: None,
-                    challenge: false,
-                    network_failure: false,
-                }),
-                "handoff_contract_mismatch" => lease.finish_without_request(),
-                "network_error" | "body_limit" => lease.finish(Outcome::NetworkFailure),
-                _ => lease.finish_without_request(),
-            };
-            settled.map_err(Error::Local)?;
-            return Err(Error::Local(format!(
-                "CAS handoff refused: {} ({}); no read was sent",
-                failure.code, failure.message
-            )));
-        }
-    };
     // Target origin for the read; the scoped cookie is screened for exactly
     // this host before it can be adopted.
     let endpoint = match request.operation.as_str() {
@@ -1604,8 +1632,39 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
     let target = Url::parse(BASE)
         .and_then(|u| u.join(endpoint))
         .map_err(|_| Error::Invalid("invalid endpoint"))?;
+    let client = cas::http_client().map_err(|_| Error::Invalid("client initialization"))?;
+    let governor = Governor::open().map_err(Error::Local)?;
+    let mut lease = crate::net::acquire_kind(&governor, RequestKind::Authentication)
+        .map_err(|e| Error::Local(e.message.to_string()))?;
+    let authenticated = cas::authenticate_service(
+        &mut lease,
+        &client,
+        cas::CasService::Evaluation,
+        credentials,
+    );
+    let value = read_after_handoff(lease, authenticated, &target, |reader| {
+        match request.operation.as_str() {
+            "tasks" => reader.tasks(&request.student, 1),
+            "questionnaires" => reader.questionnaires(&request.student),
+            "courses" => reader.courses(&request.student),
+            _ => unreachable!("operation validated above"),
+        }
+    })?;
+    Ok(json!({"status":"ok","session_acceptance":"authenticated","source":"authenticated_session","read":request.operation,"result":value}))
+}
+
+fn read_after_handoff(
+    lease: RequestLease<'_>,
+    authenticated: Result<cas::ServiceSession, crate::net::Error>,
+    target: &Url,
+    read: impl FnOnce(&Client) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    let mut session = match authenticated {
+        Ok(session) => session,
+        Err(failure) => return Err(settle_cas_failure(lease, failure)),
+    };
     let (cookie, _expiry) = session
-        .cookie_header_for_transmission(&target)
+        .cookie_header_for_transmission(target)
         .map_err(|_| Error::Invalid("session cookie unusable for the evaluation origin"))?;
     let cookie = cookie.ok_or(Error::Invalid(
         "the CAS handoff supplied no usable scoped cookie; no read was sent",
@@ -1624,13 +1683,7 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
         .map_err(Error::Local)?;
     // Reuse the module's proven read admission, not a second copy of it.
     let reader = Client::with_secret(cookie)?;
-    let value = match request.operation.as_str() {
-        "tasks" => reader.tasks(&request.student, 1)?,
-        "questionnaires" => reader.questionnaires(&request.student)?,
-        "courses" => reader.courses(&request.student)?,
-        _ => unreachable!("operation validated above"),
-    };
-    Ok(json!({"status":"ok","session_acceptance":"authenticated","source":"authenticated_session","read":request.operation,"result":value}))
+    read(&reader)
 }
 pub fn schema() -> Value {
     let mut contract = typed_schema();
@@ -2070,6 +2123,18 @@ mod tests {
             assert_eq!(result["verification"], false);
             assert_eq!(result["completed"], false);
         }
+
+        let mut command: Value = serde_json::from_str(&command).unwrap();
+        command["course"].as_object_mut().unwrap().remove("rwh");
+        command["source"]["result"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("rwh");
+        let result = run(&command.to_string(), false).unwrap();
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["postcondition_matches"], false);
+        assert_eq!(result["verification"], false);
+        assert_eq!(result["completed"], false);
     }
     #[test]
     fn dispatcher_offline_and_blocked_contract() {
@@ -2409,6 +2474,24 @@ mod tests {
         (result, denied)
     }
     #[test]
+    fn task_read_error_envelope_is_refused_before_projection() {
+        use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let body = br#"{"code":200,"content":{"status":500,"error":"Internal Server Error"}}"#;
+        let (result, denied) = admit_fixture(body, &headers, 500, true, false, false);
+        assert!(!denied);
+        let output = report(result.unwrap_err());
+        assert_eq!(output["status"], "blocked");
+        assert_eq!(
+            output["evidence"]["fallback_reason"],
+            "HTTP response refused; redirects and automatic retries disabled"
+        );
+        assert!(output.get("tasks").is_none());
+    }
+
+    #[test]
     fn cookie_issuing_task_response_withholds_projection_and_metadata() {
         use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, SET_COOKIE};
         let body = br#"{"result":{"list":[{"rwid":"r","rwmc":"freshopaque123"}],"total":1}}"#;
@@ -2669,6 +2752,57 @@ mod tests {
         assert!(out["reason"].as_str().unwrap().contains("digest_mismatch"));
     }
     #[test]
+    fn confirmed_submit_refuses_course_rwh_drift() {
+        let (mut intent, topics, pattern) = fixture();
+        intent.course["rwh"] = intent.metadata["rwh"].clone();
+        let preview = prepare(intent.clone(), &topics, &pattern).unwrap();
+        let mut command = json!({
+            "operation":"submit_confirmed",
+            "intent":intent,
+            "topics":topics,
+            "confirmed_digest":preview.digest(),
+            "reconfirm":false,
+            "previous_ledger":[]
+        });
+        let admitted = run(&command.to_string(), false).unwrap();
+        assert_eq!(admitted["result"], "evaluation_submit_admitted");
+        command["intent"]["course"]["rwh"] = json!("other-course-task");
+        let refused = run(&command.to_string(), false).unwrap();
+        assert_eq!(refused, blocked("submission metadata identity mismatch"));
+    }
+    #[test]
+    fn confirmed_submit_rechecks_revised_and_partial_answers_and_rejects_cookie() {
+        let (intent, topics, pattern) = fixture();
+        let preview = prepare(intent.clone(), &topics, &pattern).unwrap();
+        let mut command = json!({
+            "operation":"submit_confirmed",
+            "intent":intent,
+            "topics":topics,
+            "confirmed_digest":preview.digest(),
+            "reconfirm":true,
+            "previous_ledger":[]
+        });
+        command["session_cookie"] = json!("synthetic=fixture");
+        let refused = run(&command.to_string(), false).unwrap();
+        assert_eq!(refused, blocked("invalid evaluation command"));
+        command.as_object_mut().unwrap().remove("session_cookie");
+        command["intent"]["answers"][0]["options"] = json!(["high"]);
+        let refused = run(&command.to_string(), false).unwrap();
+        assert_eq!(refused["status"], "blocked");
+        assert!(
+            refused["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("digest_mismatch:")
+        );
+        command["intent"]["answers"] = json!([]);
+        assert_eq!(
+            run(&command.to_string(), false).unwrap(),
+            blocked("exactly one explicit answer required per topic")
+        );
+    }
+
+    #[test]
     fn confirmed_submit_duplicate_requires_reconfirm() {
         let (intent, topics, pattern) = fixture();
         let preview = prepare(intent.clone(), &topics, &pattern).unwrap();
@@ -2748,6 +2882,63 @@ mod tests {
         row["xypjcs"] = json!(1);
         assert!(postcondition(&c, &[row]).unwrap());
         assert!(!postcondition(&c, &[]).unwrap());
+    }
+    #[test]
+    fn postcondition_requires_usable_rwh_on_both_sides() {
+        let (mut intent, _, _) = fixture();
+        let mut row = intent.course.clone();
+        row["ypjcs"] = json!(1);
+        row["xypjcs"] = json!(1);
+        assert!(!postcondition(&intent.course, std::slice::from_ref(&row)).unwrap());
+
+        row["rwh"] = json!(42);
+        assert!(!postcondition(&intent.course, std::slice::from_ref(&row)).unwrap());
+        intent.course["rwh"] = json!(42);
+        assert!(postcondition(&intent.course, std::slice::from_ref(&row)).unwrap());
+        row.as_object_mut().unwrap().remove("rwh");
+        assert!(!postcondition(&intent.course, std::slice::from_ref(&row)).unwrap());
+
+        for invalid in [Value::Null, json!(""), json!("  "), json!(false), json!([])] {
+            intent.course["rwh"] = invalid.clone();
+            row["rwh"] = invalid;
+            assert!(!postcondition(&intent.course, std::slice::from_ref(&row)).unwrap());
+        }
+    }
+    #[test]
+    fn preview_readback_matches_digest_covered_rwh() {
+        let (mut intent, topics, pattern) = fixture();
+        intent.course["rwh"] = intent.metadata["rwh"].clone();
+        let original = prepare(intent.clone(), &topics, &pattern).unwrap();
+        intent.course.as_object_mut().unwrap().remove("rwh");
+        let preview = prepare(intent.clone(), &topics, &pattern).unwrap();
+        assert_eq!(preview.digest(), original.digest());
+
+        let mut row = intent.course.clone();
+        row["ypjcs"] = json!(1);
+        row["xypjcs"] = json!(1);
+        let check = |preview: &Preview, row: &Value| {
+            verify_preview_postcondition(preview, |wjid| {
+                assert_eq!(wjid, "w");
+                Ok(json!({"result":[row]}))
+            })
+            .unwrap()
+        };
+        assert!(!check(&preview, &row));
+        row["rwh"] = json!("different-task");
+        assert!(!check(&preview, &row));
+        row["rwh"] = intent.metadata["rwh"].clone();
+        assert!(check(&preview, &row));
+
+        let mut missing = intent.clone();
+        missing.metadata.as_object_mut().unwrap().remove("rwh");
+        assert!(matches!(
+            prepare(missing, &topics, &pattern),
+            Err(Error::Invalid("explicit complete submission metadata required"))
+        ));
+        intent.metadata["rwh"] = Value::Null;
+        let no_usable_handle = prepare(intent, &topics, &pattern).unwrap();
+        row.as_object_mut().unwrap().remove("rwh");
+        assert!(!check(&no_usable_handle, &row));
     }
     #[test]
     fn status_read_requires_strict_session_and_has_no_submission_path() {
@@ -2863,6 +3054,45 @@ mod tests {
                 "page"
             ])
         );
+    }
+    #[test]
+    fn session_ticket_500_settles_without_task_read() {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let path = std::env::temp_dir().join(format!(
+            "buaa-evaluation-ticket-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let governor = Governor::isolated_for_test(&path).unwrap();
+        let mut lease = governor.try_acquire(RequestKind::Authentication).unwrap();
+        lease.observe_http(500, None, false).unwrap();
+        let failure = crate::net::Error::new("relying_party_error", "Synthetic ticket HTTP 500");
+        let target = Url::parse(BASE)
+            .unwrap()
+            .join("personnelEvaluation/listObtainPersonnelEvaluationTasks")
+            .unwrap();
+        let mut task_reads = 0;
+        let refused = read_after_handoff(lease, Err(failure), &target, |_| {
+            task_reads += 1;
+            Ok(json!({"result":{"list":[],"total":0}}))
+        });
+        let status = governor.status().unwrap();
+        drop(governor);
+        std::fs::remove_dir_all(path).unwrap();
+
+        assert_eq!(task_reads, 0);
+        assert!(matches!(refused, Err(Error::Local(message)) if message ==
+            "CAS handoff refused: relying_party_error (Synthetic ticket HTTP 500); no read was sent"));
+        // The governor does not persist credential-rejection or captcha
+        // verdicts, so check the disposition passed to settlement directly.
+        assert!(matches!(cas_failure_outcome(failure.code), Some(Outcome::Http {
+            status: 500, retry_after: None, challenge: false, network_failure: false,
+        })));
+        assert!(!status.safety_latched);
+        assert_eq!(status.consecutive_network_failures, 0);
     }
     #[test]
     fn session_gate_is_honest_before_any_transport() {

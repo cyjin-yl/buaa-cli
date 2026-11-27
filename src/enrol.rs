@@ -44,6 +44,17 @@ enum Application {
     Ieas,
     Yjsxk,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Postcondition {
+    Unknown,
+}
+
+fn ieas_scope() -> Value {
+    json!({"application": Application::Ieas, "identifiers_interchangeable": false,
+        "sessions_interchangeable": false})
+}
 impl Category {
     fn fields(self) -> (&'static str, &'static str) {
         match self {
@@ -108,7 +119,6 @@ impl Intent {
             || !matches!(pieces[2], "1" | "2" | "3")
             || pieces[0].parse::<u32>().ok().and_then(|v| v.checked_add(1))
                 != pieces[1].parse().ok()
-            || self.page_xnxq != format!("{}{}", pieces[0], pieces[2])
             || self.course_id.is_empty()
             || !self.course_id.bytes().all(|b| b.is_ascii_alphanumeric())
             || self.serial.is_empty()
@@ -116,6 +126,9 @@ impl Intent {
             || self.rwh != format!("{}-{}-{}", self.term, self.course_id, self.serial)
         {
             return Err("invalid typed course intent".into());
+        }
+        if self.page_xnxq != format!("{}{}", pieces[0], pieces[2]) {
+            return Err("page_xnxq must match the start year and season of term; the historical two-year spelling is unsupported for offline IEAS previews".into());
         }
         Ok(())
     }
@@ -444,7 +457,7 @@ pub struct Preview {
 }
 impl Preview {
     pub fn value(&self) -> Value {
-        json!({"intent":self.intent,"fields":self.fields,"confirmation":self.digest,
+        json!({"application_scope":ieas_scope(),"intent":self.intent,"fields":self.fields,"confirmation":self.digest,
             "expected_selected":self.intent.action == Action::Enrol,"session_ref":self.session})
     }
 }
@@ -652,40 +665,11 @@ impl<'a, S: Session> Enrol<'a, S> {
 }
 
 fn make_preview(intent: Intent, token: Option<&str>, session: &str, base: &Url) -> Result<Preview> {
-    if session.is_empty() || !secure_endpoint(base) {
-        return Err("explicit session reference and HTTPS endpoint required".into());
-    }
-    intent.validate()?;
-    let mut fields = BTreeMap::from([
-        ("rwh".into(), intent.rwh.clone()),
-        ("pageXnxq".into(), intent.page_xnxq.clone()),
-        ("pageXklb".into(), "xslbxk".into()),
-        ("pageKcmc".into(), String::new()),
-    ]);
-    match intent.action {
-        Action::Enrol => {
-            let token = required_token(token)?;
-            fields.insert("token".into(), token.into());
-            fields.insert("pageXklb".into(), intent.category.fields().1.into());
-            fields.insert("pageYcctkc".into(), "1".into());
-            for key in ["pageKkxiaoqu", "pageKkyx", "pageKclb"] {
-                fields.insert(key.into(), String::new());
-            }
-        }
-        Action::Withdraw => {
-            for key in ["pageNj", "pageYxdm", "pageZydm", "pageBs"] {
-                fields.insert(key.into(), String::new());
-            }
-        }
-    }
-    let encoded = serde_json::to_vec(
-        &json!({"intent":intent,"fields":fields,"session":session,"base":base.as_str()}),
-    )
-    .map_err(|_| "cannot encode preview")?;
+    let (fields, digest) = preview_fields_and_digest(&intent, token, session, base)?;
     Ok(Preview {
         intent,
         fields,
-        digest: format!("{:x}", Sha256::digest(encoded)),
+        digest,
         session: session.into(),
         base: base.clone(),
     })
@@ -723,12 +707,12 @@ pub struct EnrolCommitRequest {
 /// `preview` would produce for the same intent, session reference and base,
 /// so a confirmed commit re-derives the digest it is confirming. The session
 /// reference is the caller's own opaque identity; it is not a credential.
-fn confirmed_enrol_digest(intent: &Intent, token: Option<&str>, session_ref: &str, base: &Url) -> Result<String> {
-    if session_ref.is_empty() {
-        return Err("explicit session reference required".into());
+fn preview_fields_and_digest(intent: &Intent, token: Option<&str>, session: &str, base: &Url) -> Result<(BTreeMap<String, String>, String)> {
+    if session.is_empty() || !secure_endpoint(base) {
+        return Err("explicit session reference and HTTPS endpoint required".into());
     }
     intent.validate()?;
-    let mut fields: BTreeMap<String, String> = BTreeMap::from([
+    let mut fields = BTreeMap::from([
         ("rwh".into(), intent.rwh.clone()),
         ("pageXnxq".into(), intent.page_xnxq.clone()),
         ("pageXklb".into(), "xslbxk".into()),
@@ -751,10 +735,10 @@ fn confirmed_enrol_digest(intent: &Intent, token: Option<&str>, session_ref: &st
         }
     }
     let encoded = serde_json::to_vec(
-        &json!({"intent":intent,"fields":fields,"session":session_ref,"base":base.as_str()}),
+        &json!({"intent":intent,"fields":fields,"session":session,"base":base.as_str()}),
     )
-    .map_err(|_| "cannot encode commit preview")?;
-    Ok(format!("{:x}", Sha256::digest(encoded)))
+    .map_err(|_| "cannot encode preview")?;
+    Ok((fields, format!("{:x}", Sha256::digest(encoded))))
 }
 /// Local duplicate admission for a caller-owned durable idempotency ledger.
 /// The caller must persist the returned key atomically before any future
@@ -805,8 +789,8 @@ pub fn commit_confirmed(req: &EnrolCommitRequest) -> Result<Value> {
         Some(s) => s.as_str(),
         None => "",
     };
-    let digest =
-        confirmed_enrol_digest(&req.intent, req.token.as_deref(), session_ref, &base)?;
+    let (_, digest) =
+        preview_fields_and_digest(&req.intent, req.token.as_deref(), session_ref, &base)?;
     if digest != req.confirmed_digest {
         return Err("digest_mismatch: the typed intent no longer matches the confirmed preview digest".into());
     }
@@ -814,6 +798,8 @@ pub fn commit_confirmed(req: &EnrolCommitRequest) -> Result<Value> {
     let key = admit_enrol(&req.intent, &req.confirmed_digest, &ledger, req.reconfirm)?;
     Ok(json!({
         "result": "enrol_commit_admitted",
+        "application_scope": ieas_scope(),
+        "postcondition": Postcondition::Unknown,
         "idempotency_key": key,
         "reconfirmed": req.reconfirm,
         "confirmed_digest": req.confirmed_digest,
@@ -1185,7 +1171,11 @@ fn yjsxk_cas_session(
 }
 
 fn dispatch_ieas(c: Command, online: bool) -> Value {
-    let _ = &c.session_cookie; // never echo, persist, or use as a session identity
+    if matches!(c.operation.as_str(), "preview" | "drop_preview" | "commit")
+        && c.session_cookie.is_some()
+    {
+        return blocked("offline IEAS intent operations require a session reference; session_cookie is not accepted");
+    }
     match c.operation.as_str() {
         "preview" | "drop_preview" => match command_preview(&c) {
             Ok(p) => json!({"result":"preview","preview":p.value(),"online_verified":false}),
@@ -1207,7 +1197,7 @@ fn dispatch_ieas(c: Command, online: bool) -> Value {
                 token: c.token.clone(),
                 base: c.base.clone(),
                 session_ref: Some(Zeroizing::new(session_ref)),
-                reconfirm: c.reconfirmation.is_some(),
+                reconfirm: c.reconfirmation.as_deref().is_some_and(|value| !value.trim().is_empty()),
                 previous_ledger: c.previous_ledger.clone(),
             };
             match commit_confirmed(&req) {
@@ -1320,9 +1310,9 @@ pub fn schema() -> Value {
                 "username":{"type":"string","writeOnly":true},
                 "password":{"type":"string","writeOnly":true},
                 "intent":{"type":"string","description":"exactly 'LOGIN <username> enrol yjsxk'"}}}},
-            "x-runtime-invariants":["application defaults to ieas; authorized/xnxqdm are rejected for ieas","yjsxk requires operation=selected, authorized=true, exact five-digit xnxqdm and exactly one of protected-stdin session_cookie or cas credentials","yjsxk cas performs one in-memory CAS sign-on whose http->https-upgraded /yjsxkapp/ landing never transmits credentials in plaintext","yjsxk rejects IEAS intent/base/session_ref/token/confirmation/reconfirmation/page_xnxq/category/html_base64/content_type before I/O","object root only; duplicate/unknown fields and trailing documents rejected"]},
+            "x-runtime-invariants":["application defaults to ieas; authorized/xnxqdm/cas are rejected for ieas","IEAS preview/drop_preview/commit require a session_ref and reject session_cookie","yjsxk requires operation=selected, authorized=true, exact five-digit xnxqdm and exactly one of protected-stdin session_cookie or cas credentials","yjsxk cas performs one in-memory CAS sign-on whose http->https-upgraded /yjsxkapp/ landing never transmits credentials in plaintext","yjsxk rejects IEAS intent/base/session_ref/token/confirmation/reconfirmation/page_xnxq/category/html_base64/content_type before I/O","object root only; duplicate/unknown fields and trailing documents rejected"]},
         "intent":intent,
-        "ieas_term_identity":{"local_preview_page_xnxq_example":"20261","historical_source_pageXnxq_example":"2026-20271","deployment_verified":false,"semantic_change_applied":false},
+        "ieas_term_identity":{"local_preview_page_xnxq_example":"20261","historical_source_pageXnxq_example":"2026-20271","historical_spelling_supported":false,"deployment_verified":false,"semantic_change_applied":false},
         "ieas_mutations_and_verification":"submit/drop/verify remain blocked before requests pending authenticated account, exact term, authoritative complete selected-state scope and durable idempotency",
         "yjsxk":yjsxk.clone(),
         "output":{"oneOf":[
@@ -1331,7 +1321,9 @@ pub fn schema() -> Value {
             {"type":"object","required":["kind","application_bound","reason","origin"],"properties":{"kind":{"const":"https_candidate"},"application_bound":{"type":"boolean"},"reason":{"type":"string"},"origin":{"type":"string"}}},
             {"type":"object","required":["kind","token","courses"],"properties":{"kind":{"const":"course_list"},"token":{"type":"string"},"courses":{"type":"array","items":{"type":"object","required":["rwh","text"],"properties":{"rwh":{"type":"string"},"text":{"type":"string"}}}}}},
             yjsxk["output"].clone()
-        ]},"command_output":{"type":"object","required":["result"],"properties":{"result":{"enum":["blocked","unsupported","preview","parsed","completed","enrol_commit_admitted"]},"reason":{"type":"string"},"data":{"type":"object"},"preview":{"type":"object"},"online_verified":{"type":"boolean"},"commit_receipt":{"type":"object"}}}})
+        ]},"command_output":{"type":"object","required":["result"],"properties":{"result":{"enum":["blocked","unsupported","preview","parsed","completed","enrol_commit_admitted"]},"reason":{"type":"string"},"data":{"type":"object"},"preview":{"type":"object","required":["application_scope"],"properties":{"application_scope":{"const":ieas_scope()}}},"online_verified":{"type":"boolean"},"commit_receipt":{"type":"object"}},
+        "allOf":[{"if":{"properties":{"result":{"const":"preview"}}},"then":{"required":["preview"]}}],
+        "if":{"properties":{"result":{"const":"enrol_commit_admitted"}}},"then":{"required":["application_scope","postcondition","remote_request","commit_success","enrol_postcondition_known"],"properties":{"application_scope":{"const":ieas_scope()},"postcondition":{"const":"unknown"},"remote_request":{"const":false},"commit_success":{"const":null},"enrol_postcondition_known":{"const":false}}}}})
 }
 
 #[cfg(test)]
@@ -2215,7 +2207,7 @@ mod tests {
         }
     }
     fn digest_of(intent: &Intent, token: Option<&str>, session_ref: &str, base: &Url) -> String {
-        confirmed_enrol_digest(intent, token, session_ref, base).unwrap()
+        preview_fields_and_digest(intent, token, session_ref, base).unwrap().1
     }
     #[test]
     fn confirmed_commit_admits_a_matching_digest() {

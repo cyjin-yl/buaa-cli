@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "catalog_scope": {"school": 8, "cohort": 2020},
   "policy": "buaa school8 general-major 2020 cohort",
   "required_credits": 25,
   "source": "https://github.com/HoBeedzc/CreditCount",

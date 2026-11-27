@@ -10,10 +10,18 @@ use serde::{
 };
 use serde_json::{Value, json};
 
+use super::{CatalogScope, deficit_schema, provenance, provenance_schema, scope_mismatch};
+
 const SOURCE: &str = "https://github.com/TrickEye/can_I_Graduate/blob/5e0f0355455d7eb7e69f953a23ca405e5af7ebed/src/App.vue#L450-L461";
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_COURSES: usize = 512;
 const REQUIRED_TOTAL: u32 = 15_000;
+fn catalog_scope() -> CatalogScope {
+    CatalogScope {
+        school: 6,
+        cohort: 2020,
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +94,8 @@ where
 #[serde(deny_unknown_fields)]
 struct Input {
     cohort: String,
+    #[serde(default = "catalog_scope")]
+    catalog_scope: CatalogScope,
     courses: Vec<Course>,
 }
 
@@ -167,6 +177,9 @@ pub fn calculate(input: &str) -> Value {
     if request.cohort != "2020" || request.courses.len() > MAX_COURSES {
         return invalid();
     }
+    if request.catalog_scope != catalog_scope() {
+        return scope_mismatch();
+    }
     let mut unique: BTreeMap<&str, (&Course, bool)> = BTreeMap::new();
     let mut duplicate_attempts = 0;
     for course in &request.courses {
@@ -195,37 +208,41 @@ pub fn calculate(input: &str) -> Value {
     let mut cross_major = Vec::new();
     let mut humanities = Vec::new();
     let mut earned = Vec::new();
+    let mut unearned = Vec::new();
     for (id, (course, passed)) in unique {
-        if !passed {
-            continue;
-        }
-        let index = course.category as usize;
-        totals[index] += course.credits;
-        earned.push(id);
-        if course.credits == 200
+        let english_eligible = course.credits == 200
             && (course.qualifications.english_exchange
                 || (course.qualifications.english
                     && matches!(
                         course.category,
                         Category::CoreMajor | Category::GeneralMajor | Category::GeneralEducation
-                    )))
-        {
-            english.push(id);
-        }
-        if course.qualifications.cross_major
+                    )));
+        let cross_major_eligible = course.qualifications.cross_major
             && course.credits >= 200
             && matches!(
                 course.category,
                 Category::CoreMajor | Category::GeneralMajor
-            )
-        {
-            cross_major.push(id);
-        }
-        if course.qualifications.humanities_core
+            );
+        let humanities_eligible = course.qualifications.humanities_core
             && course.credits == 200
-            && course.category == Category::CoreGeneral
-        {
-            humanities.push(id);
+            && course.category == Category::CoreGeneral;
+        if passed {
+            totals[course.category as usize] += course.credits;
+            earned.push(id);
+            if english_eligible {
+                english.push(id);
+            }
+            if cross_major_eligible {
+                cross_major.push(id);
+            }
+            if humanities_eligible {
+                humanities.push(id);
+            }
+        } else {
+            unearned.push((
+                course,
+                [english_eligible, cross_major_eligible, humanities_eligible],
+            ));
         }
     }
     let categories: Vec<Value> = REQUIREMENTS
@@ -249,9 +266,48 @@ pub fn calculate(input: &str) -> Value {
             .all(|((_, required), earned)| earned >= *required);
     let qualifications_met =
         !english.is_empty() && !cross_major.is_empty() && !humanities.is_empty();
+    let mut deficits = Vec::new();
+    let candidate = |course: &Course| json!({"id":course.id,"name":course.name,
+        "credits":course.credits as f64 / 100.0,"available_in_catalog":null});
+    if total < REQUIRED_TOTAL {
+        let candidates: Vec<_> = unearned.iter().map(|(course, _)| candidate(course)).collect();
+        deficits.push(json!({"requirement":"total_credits","candidates":candidates}));
+    }
+    for ((category, required), earned) in REQUIREMENTS.iter().zip(totals) {
+        if earned < *required {
+            let candidates: Vec<_> = unearned
+                .iter()
+                .filter(|(course, _)| course.category == *category)
+                .map(|(course, _)| candidate(course))
+                .collect();
+            deficits.push(json!({"requirement":category,"candidates":candidates}));
+        }
+    }
+    for (index, (requirement, witnesses)) in [
+        ("english", &english),
+        ("cross_major", &cross_major),
+        ("humanities_core", &humanities),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if witnesses.is_empty() {
+            let candidates: Vec<_> = unearned
+                .iter()
+                .filter(|(_, eligible)| eligible[index])
+                .map(|(course, _)| candidate(course))
+                .collect();
+            deficits.push(json!({"requirement":requirement,"candidates":candidates}));
+        }
+    }
     json!({
         "schema_version":1,
         "type":"credits_school6",
+        "provenance":provenance(json!({"kind":"operator_supplied","scope":catalog_scope()}), SOURCE,
+            &["courses[].id","courses[].name","courses[].credits","courses[].category","courses[].passed",
+                "courses[].qualifications.english","courses[].qualifications.english_exchange",
+                "courses[].qualifications.cross_major","courses[].qualifications.humanities_core"]),
+        "deficits":deficits,
         "result":if credit_requirements_met && qualifications_met {"requirements_met"} else {"deficit"},
         "policy":{
             "school":"computer_science",
@@ -294,6 +350,7 @@ pub fn schema() -> Value {
             "type":"object","additionalProperties":false,"required":["cohort","courses"],
             "properties":{
                 "cohort":{"const":"2020"},
+                "catalog_scope":{"const":catalog_scope()},
                 "courses":{"type":"array","maxItems":MAX_COURSES,"items":{
                     "type":"object","additionalProperties":false,"required":["id","name","credits","category","passed"],
                     "properties":{
@@ -315,11 +372,12 @@ pub fn schema() -> Value {
         },
         "output":{
             "type":"object","additionalProperties":false,
-            "required":["schema_version","type","result","policy","categories","total_earned","total_remaining","credit_requirements_met","qualifications","earned_course_ids","duplicate_attempts_collapsed","graduation_eligibility","limitations","network_access"],
+            "required":["schema_version","type","result","policy","categories","total_earned","total_remaining","credit_requirements_met","qualifications","earned_course_ids","duplicate_attempts_collapsed","graduation_eligibility","limitations","network_access","provenance","deficits"],
             "description":"Per-category and total deficits, operator-attested qualification witnesses, counted course IDs and collapsed attempts. Qualifications never add credit. Source remains a community reference and graduation_eligibility is always not_verified.",
             "properties":{
                 "schema_version":{"const":1},"type":{"const":"credits_school6"},
                 "result":{"enum":["requirements_met","deficit"]},
+                "provenance":provenance_schema(catalog_scope(), "operator_supplied", false),"deficits":deficit_schema(true, None),
                 "policy":{"type":"object","additionalProperties":false,"required":["school","cohort","source_url","source_status","required_credits"],"properties":{
                     "school":{"const":"computer_science"},"cohort":{"const":"2020"},"source_url":{"const":SOURCE},"source_status":{"const":"community_reference_not_official_verification"},"required_credits":{"const":150.0},
                 }},

@@ -144,9 +144,9 @@ impl<'de> Deserialize<'de> for Secret {
         String::deserialize(deserializer).map(|value| Self(Zeroizing::new(value)))
     }
 }
-fn optional_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+fn required_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<T>, D::Error> {
+) -> Result<T, D::Error> {
     struct Map<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Map<T> {
         type Value = T;
@@ -157,6 +157,12 @@ fn optional_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
             T::deserialize(serde::de::value::MapAccessDeserializer::new(access))
         }
     }
+    deserializer.deserialize_map(Map(std::marker::PhantomData))
+}
+
+fn optional_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
     struct Optional<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Optional<T> {
         type Value = Option<T>;
@@ -173,9 +179,7 @@ fn optional_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
             self,
             deserializer: D,
         ) -> Result<Self::Value, D::Error> {
-            deserializer
-                .deserialize_map(Map(std::marker::PhantomData))
-                .map(Some)
+            required_object(deserializer).map(Some)
         }
     }
     deserializer.deserialize_option(Optional(std::marker::PhantomData))
@@ -954,7 +958,8 @@ impl CourseTraversal {
     /// covers.
     /// The generated page summaries in `pages` are adapter output — their
     /// keys (`count`, `number`, `size`, `total_elements`, `total_pages`) are
-    /// locally invented names, not source data — and are never screened.
+    /// locally invented names and are never screened. Carrying numeric
+    /// values are replaced with null while each summary keeps its shape.
     fn envelope(self, contains_secret: &dyn Fn(&[u8]) -> bool) -> Value {
         let CourseTraversal {
             start,
@@ -967,22 +972,34 @@ impl CourseTraversal {
             offset: _,
             seen: _,
             mut entries,
-            pages,
+            mut pages,
             mut failure,
             result,
             mut complete,
             mut reason,
         } = self;
         let mut result = result;
-        let mut withheld = false;
-        for value in std::iter::empty()
-            .chain(entries.iter())
+        let mut withheld = entries
+            .iter()
             .chain(failure.iter())
-        {
-            if value_carries_secret(value, contains_secret) {
+            .any(|value| value_carries_secret(value, contains_secret));
+        let mut screen_number = |value: &mut Value| {
+            if value.is_number() && net::json_scalar_matches(value, contains_secret) {
+                *value = Value::Null;
                 withheld = true;
             }
+        };
+        let mut declared =
+            [size, total_elements, total_pages].map(|number| number.map_or(Value::Null, Value::from));
+        for value in &mut declared {
+            screen_number(value);
         }
+        for page in pages.iter_mut().filter_map(Value::as_object_mut) {
+            for value in page.values_mut() {
+                screen_number(value);
+            }
+        }
+        let [size, total_elements, total_pages] = declared;
         if withheld {
             entries.retain(|entry| !value_carries_secret(entry, contains_secret));
             if failure
@@ -1084,11 +1101,13 @@ struct IssuedCookies {
 const MAX_ISSUED_COOKIE_VALUES: usize = 64;
 const MAX_ISSUED_COOKIE_BYTES: usize = 64 * 1024;
 
+const ISSUED_COOKIE_REFUSAL_CODE: &str = "invalid_headers";
+
 /// A cookie value that cannot be reviewed cannot be screened. Refuse the
-/// whole response rather than guess which spelling upstream will echo.
+/// whole read because any earlier record may carry that value.
 fn issued_cookie_refusal() -> Error {
     err(
-        "invalid_headers",
+        ISSUED_COOKIE_REFUSAL_CODE,
         "the Boya response issued a cookie that cannot be reviewed",
     )
 }
@@ -1280,6 +1299,15 @@ impl BoyaClient {
     }
     /// Token must come from a governed authenticated CAS session, never argv.
     pub fn read(&self, auth_token: &str, req: &ReadRequest) -> Result<Value, Error> {
+        self.read_with_target(auth_token, req, None)
+    }
+
+    fn read_with_target(
+        &self,
+        auth_token: &str,
+        req: &ReadRequest,
+        target: Option<u64>,
+    ) -> Result<Value, Error> {
         let (request, key) = Self::prepare(&self.http, auth_token, req)?;
         let lease = net::acquire(&self.governor)?;
         Self::execute(
@@ -1294,6 +1322,7 @@ impl BoyaClient {
                 issued: IssuedCookies::default(),
             },
             req,
+            target,
         )
     }
 
@@ -1443,12 +1472,39 @@ impl BoyaClient {
     /// the caller's bound allows it; every other operation is one exchange.
     fn execute(
         client: &reqwest::blocking::Client,
-        mut lease: crate::governor::RequestLease<'_>,
+        lease: crate::governor::RequestLease<'_>,
         request: reqwest::blocking::Request,
         key: Zeroizing<[u8; 16]>,
+        secrets: ScreenedSecrets<'_>,
+        req: &ReadRequest,
+        target: Option<u64>,
+    ) -> Result<Value, Error> {
+        Self::execute_with_followup(
+            client,
+            lease,
+            (request, key),
+            secrets,
+            req,
+            target,
+            |token, next| Self::prepare(client, token, next),
+        )
+    }
+
+    // The loopback fixture supplies a follow-up builder so it can exercise
+    // the traversal and settlement without contacting the campus endpoint.
+    fn execute_with_followup(
+        client: &reqwest::blocking::Client,
+        mut lease: crate::governor::RequestLease<'_>,
+        first_request: (reqwest::blocking::Request, Zeroizing<[u8; 16]>),
         mut secrets: ScreenedSecrets<'_>,
         req: &ReadRequest,
+        target: Option<u64>,
+        prepare_followup: impl Fn(
+            &str,
+            &ReadRequest,
+        ) -> Result<(reqwest::blocking::Request, Zeroizing<[u8; 16]>), Error>,
     ) -> Result<Value, Error> {
+        let (request, key) = first_request;
         let first = match Self::exchange(client, &mut lease, request, key, &mut secrets, req) {
             Ok(exchange) => exchange,
             Err(ExchangeError::Transport(error)) => {
@@ -1495,7 +1551,7 @@ impl BoyaClient {
                     challenge,
                     body_failed,
                 )?;
-                return Ok(value);
+                return Ok(reconcile(value, target, req, &secrets));
             }
         };
         let mut value = match value {
@@ -1536,7 +1592,7 @@ impl BoyaClient {
                 page_size: page.page_size,
                 max_pages: page.max_pages,
             });
-            let (request, key) = match Self::prepare(client, secrets.token, &next) {
+            let (request, key) = match prepare_followup(secrets.token, &next) {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     traversal.halt(error.code);
@@ -1562,6 +1618,10 @@ impl BoyaClient {
             } = exchange;
             match next_value {
                 Ok(next_value) => value = next_value,
+                Err(error) if error.code == ISSUED_COOKIE_REFUSAL_CODE => {
+                    settle(lease, status, retry_after.as_deref(), challenge, body_failed)?;
+                    return Err(error);
+                }
                 Err(error) => {
                     // Keep previously admitted records; the rejected body's
                     // bytes stay withheld and only its typed failure is used
@@ -1583,7 +1643,7 @@ impl BoyaClient {
         } else {
             settle(lease, last.0, last.1.as_deref(), last.2, last.3)?;
         }
-        Ok(envelope)
+        Ok(reconcile(envelope, target, req, &secrets))
     }
 }
 fn admit_response(
@@ -1649,16 +1709,35 @@ fn admit_response(
 pub enum WriteOperation {
     Select,
     Cancel,
+    CheckIn,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteIntent {
+    #[serde(deserialize_with = "string_operation")]
     pub operation: WriteOperation,
     pub course_id: String,
     pub owner_present: bool,
 }
 pub fn preview_write(intent: &WriteIntent) -> Value {
-    json!({"result":"blocked","intent":intent,"reason":"缺少选/退课端点与载荷的上游证据","confirmation_available":false,"write_performed":false})
+    let id = intent
+        .course_id
+        .parse::<u64>()
+        .ok()
+        .filter(|id| id.to_string() == intent.course_id);
+    let mut preview = json!({"result":"blocked","committable":false,"confirmation_available":false,
+        "write_performed":false,"unknown_operation_data":["endpoint","method","payload_contract","idempotency_contract","postcondition_contract"]});
+    if !intent.owner_present {
+        preview["reason"] = json!("owner_presence_required");
+    } else if let Some(id) = id {
+        preview["operation"] = json!(intent.operation);
+        preview["course_id"] = json!(id);
+        preview["owner_present"] = json!(true);
+        preview["reason"] = json!("operation_contract_unverified");
+    } else {
+        preview["reason"] = json!("invalid_course_id");
+    }
+    preview
 }
 struct RunInput {
     operation: RunOperation,
@@ -1669,6 +1748,7 @@ impl<'de> Deserialize<'de> for RunInput {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Strict {
+            #[serde(deserialize_with = "string_operation")]
             operation: RunOperation,
             #[serde(default, deserialize_with = "optional_object")]
             payload: Option<RunPayload>,
@@ -1701,10 +1781,16 @@ impl<'de> Deserialize<'de> for RunInput {
     }
 }
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RunPayload {
+    #[serde(default, deserialize_with = "optional_object")]
+    intent: Option<WriteIntent>,
+    #[serde(default, deserialize_with = "present_course_id")]
+    reconcile_course_id: Option<u64>,
     auth_token: Option<Secret>,
     final_token_url: Option<Secret>,
-    query: Option<RunQuery>,
+    #[serde(default, deserialize_with = "present_query")]
+    query: Option<Option<RunQuery>>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -1723,8 +1809,37 @@ enum RunOperation {
     Statistics,
     PreviewWrite,
 }
-/// Envelope admission is strict; payload is arbitrary JSON so invalid/missing
-/// operation-specific material is reported as structured blocked, not a panic.
+
+fn string_operation<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    struct Operation<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Operation<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("operation string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<T, E> {
+            T::deserialize(serde::de::value::StrDeserializer::new(name))
+        }
+    }
+    deserializer.deserialize_str(Operation(std::marker::PhantomData))
+}
+
+fn present_course_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
+}
+
+fn present_query<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<RunQuery>>, D::Error> {
+    Option::<RunQuery>::deserialize(deserializer).map(Some)
+}
+/// Refuse invalid operation-specific material with a structured blocked result.
 pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     let result = (|| -> Result<Value, Error> {
         let input: RunInput = serde_json::from_str(input).map_err(|_| {
@@ -1733,10 +1848,25 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                 "expected operation and optional JSON payload only",
             )
         })?;
+        if let Some(payload) = &input.payload {
+            if payload.auth_token.is_some() && payload.final_token_url.is_some() {
+                return Err(err("invalid_input", "supply only one token source"));
+            }
+            if matches!(payload.query, Some(None)) {
+                return Err(err("invalid_input", "query cannot be null"));
+            }
+        }
         if matches!(input.operation, RunOperation::PreviewWrite) {
-            return Ok(
-                json!({"result":"blocked","reason":"缺少选/退课端点与载荷的上游证据","confirmation_available":false,"write_performed":false}),
-            );
+            return Ok(match input.payload {
+                Some(RunPayload {
+                    intent: Some(intent),
+                    auth_token: None,
+                    final_token_url: None,
+                    query: None,
+                    reconcile_course_id: None,
+                }) => preview_write(&intent),
+                _ => json!({"result":"blocked","reason":"mutation_intent_required","committable":false,"confirmation_available":false,"write_performed":false}),
+            });
         }
         if !online {
             return Ok(
@@ -1758,8 +1888,9 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                 })?
                 .0
         };
+        let target = p.reconcile_course_id;
         let req = request_for(input.operation, p)?;
-        BoyaClient::open()?.read(&token, &req)
+        BoyaClient::open()?.read_with_target(&token, &req, target)
     })();
     Ok(match result {
         Ok(v) => v,
@@ -1769,13 +1900,36 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
 
 /// Map one admitted operation plus its payload to the fixed read request.
 fn request_for(operation: RunOperation, payload: RunPayload) -> Result<ReadRequest, Error> {
+    if matches!(payload.query, Some(None)) {
+        return Err(err("invalid_input", "query cannot be null"));
+    }
     Ok(match operation {
+        RunOperation::PreviewWrite => {
+            return Err(err(
+                "unsupported",
+                "write operations stay blocked; no request was sent",
+            ));
+        }
+        _ if payload.intent.is_some()
+            || ((payload.reconcile_course_id.is_some() || payload.query.is_some())
+                && !matches!(operation, RunOperation::SemesterCourses | RunOperation::Chosen)) =>
+        {
+            return Err(err("invalid_input", "unexpected fields for read operation"));
+        }
         RunOperation::Profile => ReadRequest::Profile,
         RunOperation::Selectable => ReadRequest::Selectable,
         RunOperation::Config => ReadRequest::Config,
         RunOperation::Statistics => ReadRequest::Statistics,
         RunOperation::SemesterCourses => ReadRequest::Courses(match payload.query {
-            Some(RunQuery::Page(query)) => query,
+            Some(Some(RunQuery::Page(query))) => {
+                if !(1..=200).contains(&query.page_size) {
+                    return Err(err("invalid_input", "pageSize must be 1..200"));
+                }
+                if !(1..=MAX_TRAVERSAL_PAGES).contains(&query.max_pages) {
+                    return Err(err("invalid_input", "maxPages must be 1..20"));
+                }
+                query
+            }
             _ => {
                 return Err(err(
                     "invalid_input",
@@ -1784,15 +1938,15 @@ fn request_for(operation: RunOperation, payload: RunPayload) -> Result<ReadReque
             }
         }),
         RunOperation::Chosen => ReadRequest::Chosen(match payload.query {
-            Some(RunQuery::Date(query)) => query,
+            Some(Some(RunQuery::Date(query))) if valid_chosen_window(&query) => query,
+            Some(Some(RunQuery::Date(_))) => {
+                return Err(err(
+                    "invalid_input",
+                    "chosen window must use ordered YYYY-MM-DD dates",
+                ));
+            }
             _ => return Err(err("invalid_input", "query requires startDate and endDate")),
         }),
-        RunOperation::PreviewWrite => {
-            return Err(err(
-                "unsupported",
-                "write operations stay blocked; no request was sent",
-            ));
-        }
     })
 }
 
@@ -1813,6 +1967,7 @@ impl<'de> Deserialize<'de> for SessionInput {
             username: String,
             password: String,
             intent: String,
+            #[serde(deserialize_with = "required_object")]
             read: SessionRead,
         }
         struct Visitor;
@@ -1850,9 +2005,12 @@ impl<'de> Deserialize<'de> for SessionInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SessionRead {
+    #[serde(deserialize_with = "string_operation")]
     operation: RunOperation,
-    #[serde(default)]
-    query: Option<RunQuery>,
+    #[serde(default, deserialize_with = "present_course_id")]
+    reconcile_course_id: Option<u64>,
+    #[serde(default, deserialize_with = "present_query")]
+    query: Option<Option<RunQuery>>,
 }
 
 /// One explicit in-memory CAS login followed by one Boya read. A
@@ -1876,16 +2034,12 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
         return Err(err("invalid_input", "authentication intent does not match"));
     }
     let read = request.read;
-    if matches!(read.operation, RunOperation::PreviewWrite) {
-        return Err(err(
-            "unsupported",
-            "write operations stay blocked; no request was sent",
-        ));
-    }
     let req = request_for(
         read.operation,
         RunPayload {
             query: read.query,
+            intent: None,
+            reconcile_course_id: read.reconcile_course_id,
             auth_token: None,
             final_token_url: None,
         },
@@ -1973,19 +2127,181 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
             issued: IssuedCookies::default(),
         },
         &req,
+        read.reconcile_course_id,
     )
 }
+
+fn valid_chosen_window(bounds: &DateRequest) -> bool {
+    let valid = |date: &str| {
+        date.len() == 10
+            && date.bytes().enumerate().all(|(index, byte)| match index {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            })
+            && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+    };
+    valid(&bounds.start_date) && valid(&bounds.end_date) && bounds.start_date <= bounds.end_date
+}
+
+/// Annotate the admitted envelope in place, preserving page facts and degraded evidence.
+fn reconcile(
+    mut read: Value,
+    target: Option<u64>,
+    req: &ReadRequest,
+    secrets: &ScreenedSecrets<'_>,
+) -> Value {
+    if let Some(target) = target {
+        let window = match req {
+            ReadRequest::Chosen(bounds) => valid_chosen_window(bounds).then_some(bounds),
+            _ => None,
+        };
+        let state = match read["entries"].as_array() {
+            Some(rows)
+                if window.is_some()
+                    && read["source"] == "queryChosenCourse"
+                    && read["list_contract"] == "whole_list"
+                    && read["complete"] == true
+                    && read["result"] == "success" =>
+            {
+                if rows.iter().any(|row| row["id"].as_u64() == Some(target)) {
+                    "enrolled"
+                } else {
+                    "not_enrolled"
+                }
+            }
+            _ => "unknown",
+        };
+        // Screen the values before adding the generated member names.
+        if net::json_scalar_matches(&Value::from(target), |bytes| secrets.carries(bytes))
+            || secrets.carries(state.as_bytes())
+            || window.is_some_and(|bounds| {
+                secrets.carries(bounds.start_date.as_bytes())
+                    || secrets.carries(bounds.end_date.as_bytes())
+            })
+        {
+            return json!({"result":"fallback","fallback_reason":"sensitive_response_withheld"});
+        }
+        let mut annotation = json!({"course_id":target,"enrollment":state});
+        if let Some(bounds) = window {
+            annotation["window"] = json!(bounds);
+        }
+        read["reconciliation"] = annotation;
+    }
+    read
+}
+fn preview_course_id_pattern() -> String {
+    let maximum = u64::MAX.to_string();
+    let mut alternatives = vec!["0".to_owned(), "[1-9][0-9]{0,18}".to_owned()];
+    // For a 20-digit ID, the first differing digit must be smaller than
+    // the corresponding digit of the maximum. The suffix is unrestricted.
+    for (index, digit) in maximum.bytes().enumerate().skip(1) {
+        if digit == b'0' {
+            continue;
+        }
+        let suffix_len = maximum.len() - index - 1;
+        alternatives.push(format!(
+            "{}[0-{}][0-9]{{{suffix_len}}}",
+            &maximum[..index],
+            char::from(digit - 1),
+        ));
+    }
+    alternatives.push(maximum);
+    format!("^({})$", alternatives.join("|"))
+}
+
 pub fn schema() -> Value {
     let mut s = json!({"module":"boya","state":"partial-offline","state_detail":"the offline session/read path and the bounded pagination traversal are implemented and offline-tested; one authenticated live session reached the read path and its response was withheld when it issued a session cookie; no admitted decoded live course list, complete live pagination or owner-present mutation has been observed","input":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["profile","semester_courses","selectable","chosen","config","statistics","preview_write"]},"payload":{}}},"payload_policy":"arbitrary JSON admitted; missing/invalid operation-specific fields produce structured blocked","output":{"type":"object","required":["result"],"properties":{"result":{"enum":["success","partial","upstream_error","fallback","blocked"]},"list_contract":{"enum":["page","whole_list"],"description":"List operations only. page is queryStudentSemesterCourseByPage; whole_list is queryChosenCourse, whose source contract declares no pagination."},"complete":{"type":"boolean","description":"List operations only. True only when every element the source declared for the requested window was collected in this invocation; false when the traversal stopped early, and then incomplete_reason says why."},"incomplete_reason":{"type":["string","null"],"description":"Why the traversal stopped before the declared set was collected: page_bound_reached (the caller's maxPages), empty_page, declared_pages_exhausted, pagination_page_mismatch, pagination_changed, pagination_inconsistent, invalid_pagination_contract, duplicate_course_id, entry_id_unconfirmed, list_contract_unrecognized, source_page_not_success, governor_cooldown or a local preflight code. Null when complete."},"entries":{"type":["array","null"],"description":"Admitted list records in source order, deduplicated by source id; null when the declared list contract itself was not recognized."},"entry_count":{"type":["integer","null"]},"pagination":{"type":["object","null"],"description":"semester_courses only: the caller's start page, page size and max_pages bound, each admitted page's declared number/count/size/totals, the source-declared page size, total elements and total pages, and pages_fetched. Null for chosen because that source declares no pagination."},"page_failure":{"description":"The first admitted page whose own result was not success, verbatim, so degraded evidence or an upstream error is not lost."},"fallback_reason":{"type":"string"},"raw_evidence":{"type":"object"}}},"writes":"blocked: missing authoritative endpoint and payload","login":"boya session performs one explicit in-memory CAS login for a caller token then one read operation; a semester_courses read traverses at most the caller-declared maxPages declared pages; the issued token is consumed once and never persisted or refreshed"});
     s["pagination"] = json!({"applies_to":["semester_courses"],"request":{"maxPages":{"type":"integer","minimum":1,"maximum":MAX_TRAVERSAL_PAGES,"default":1,"description":"Caller-declared bound on how many pages one invocation may request. It is never sent upstream and is never a claim about the source's page count."}},"bound":"A traversal requests at most maxPages pages under one lease and never a page beyond the source-declared totalPages. No page count or page base is inferred: the mapping between the requested page number and the source's declared number is learned from the first admitted page and then required, and every page must repeat the same declared totals and page size.","stops":"Done at the last declared page (declared number + 1 >= totalPages), when the declared totalElements have been collected, or on an empty page. Early stops keep the admitted records and report complete=false with the reason.","refusals":["a page does not answer the requested position under the mapping declared by the first page","totalElements/totalPages/size changed between pages","an intermediate page is not a full page of the declared size","the collected items exceed the declared totalElements","duplicate source id","entry without a numeric source id","a page whose own result is not success","governor cooldown before the next page"],"complete":"complete=true means every declared element of the list was collected in this traversal; it does not claim elements before the requested start page.","whole_list":{"applies_to":["chosen"],"description":"queryChosenCourse returns the complete courseList for the requested date window and declares no pagination metadata; exactly one request is made and complete reflects only that declared list contract. No page count is inferred."}});
-    s["input"]["properties"]["payload"] = json!({"description":"operation-specific; semester_courses accepts pageNumber, pageSize and the local-only maxPages (1..=20, default 1), chosen accepts startDate and endDate, preview_write stays blocked"});
+    s["state_detail"] = json!("An authorized chosen whole-list read and a seven-page bounded pagination traversal have been observed. The blocked preview and reconciliation classifier are offline contracts. Owner-present mutations and their postconditions remain unverified.");
+    s["payload_policy"] = json!("Invalid operation-specific input produces a structured blocked result.");
+    let course_id = json!({"type":"integer","minimum":0,"maximum":u64::MAX});
+    let window = json!({"type":"object","additionalProperties":false,
+        "description":"Calendar dates in YYYY-MM-DD format. startDate must be on or before endDate.",
+        "required":["startDate","endDate"],"properties":{
+            "startDate":{"type":"string","format":"date"},
+            "endDate":{"type":"string","format":"date"}
+        }
+    });
+    let page = json!({"type":"object","additionalProperties":false,
+        "required":["pageNumber","pageSize"],"properties":{
+            "pageNumber":{"type":"integer","minimum":0,"maximum":u32::MAX},
+            "pageSize":{"type":"integer","minimum":1,"maximum":200},
+            "maxPages":s["pagination"]["request"]["maxPages"]
+        }
+    });
+    let object = |required: &[&str], properties: Value| {
+        json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+    };
+    let direct_payload = |required: &[&str], properties: Value| {
+        let mut payload = object(required, properties);
+        payload["not"] = json!({
+            "required":["auth_token","final_token_url"],
+            "properties":{"auth_token":{"type":"string"},"final_token_url":{"type":"string"}}
+        });
+        payload
+    };
+    let mut direct = Vec::new();
+    let mut session = Vec::new();
+    for (operation, query) in [
+        (json!({"enum":["profile","selectable","config","statistics"]}), None),
+        (json!({"const":"semester_courses"}), Some(page)),
+        (json!({"const":"chosen"}), Some(window.clone())),
+    ] {
+        let mut payload_properties = json!({
+            "auth_token":{"type":["string","null"]},
+            "final_token_url":{"type":["string","null"]}
+        });
+        let mut read_properties = json!({"operation":operation});
+        let mut read_required = vec!["operation"];
+        let mut direct_required = vec!["operation"];
+        let payload = if let Some(query) = query {
+            payload_properties["query"] = query.clone();
+            payload_properties["reconcile_course_id"] = course_id.clone();
+            read_properties["query"] = query;
+            read_properties["reconcile_course_id"] = course_id.clone();
+            read_required.push("query");
+            direct_required.push("payload");
+            direct_payload(&["query"], payload_properties)
+        } else {
+            json!({"anyOf":[direct_payload(&[], payload_properties), {"type":"null"}]})
+        };
+        direct.push(object(
+            &direct_required,
+            json!({"operation":operation,"payload":payload}),
+        ));
+        session.push(object(&read_required, read_properties));
+    }
+    let intent = object(&["operation", "course_id", "owner_present"], json!({
+        "operation":{"enum":["select","cancel","check_in"]},
+        "course_id":{"type":"string","pattern":preview_course_id_pattern(),"description":"Canonical unsigned 64-bit decimal course ID"},
+        "owner_present":{"type":"boolean"}
+    }));
+    direct.push(object(&["operation", "payload"], json!({
+        "operation":{"const":"preview_write"},"payload":object(&["intent"], json!({"intent":intent}))
+    })));
+    s["input"] = json!({"oneOf":direct});
+    s["writes"] = json!("preview_write accepts only payload.intent. An admitted intent produces a non-committable blocked preview with unknown_operation_data. There is no commit command.");
+    s["output"]["properties"]["committable"] = json!({"const":false});
+    s["output"]["properties"]["unknown_operation_data"] = json!({"type":"array","items":{"type":"string"}});
+    s["output"]["properties"]["reconciliation"] = json!({
+        "type":"object","additionalProperties":false,"required":["course_id","enrollment"],
+        "description":"Optional annotation for chosen or semester_courses with reconcile_course_id. A valid chosen window is recorded as startDate and endDate. Membership requires that window and a complete chosen list.",
+        "properties":{"course_id":course_id,"enrollment":{"enum":["enrolled","not_enrolled","unknown"]},"window":window}
+    });
     s["pagination"]["acquisition"] = json!(
-        "A later page whose send fails stops the traversal with incomplete_reason network_error and records the observed network failure; a refusal on a later page settles the lease and returns its typed error. No page is retried or renumbered, and admitted records from earlier pages stay in the envelope."
+        "A later page whose send fails stops the traversal with incomplete_reason network_error and records the observed network failure. An unreviewable Set-Cookie declaration on any page settles the lease and returns invalid_headers without an envelope. Other response rejections on later pages can leave a page_failure and retain admitted records. No page is retried or renumbered."
+    );
+    s["pagination"]["credential_screening"] = json!(
+        "Credential-carrying source-declared totals, page size and per-page summary numbers are emitted as null with their member names retained, complete=false and incomplete_reason=credential_echo."
     );
     s["output"]["properties"]["data"] = json!({"description":"queryChosenCourse only: the admitted source payload when the declared courseList contract was not recognized, so the response is not lost; it is never fabricated."});
-    s["session"] = json!({"description":"One explicit in-memory CAS login to bykc followed by exactly one sscv read; no persistence, refresh, retry, writes or cookie adoption.","input":{"type":"object","additionalProperties":false,"required":["authorized","username","password","intent","read"],"properties":{"authorized":{"type":"boolean"},"username":{"type":"string"},"password":{"type":"string"},"intent":{"type":"string"},"read":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["profile","semester_courses","selectable","chosen","config","statistics"]},"query":{"type":"object"}}}}},"intent":"LOGIN <username> boya","output":"decrypted read result, or degraded/fallback with raw evidence and fallback_reason, or sensitive_response_withheld; writes remain blocked","validation":"object root only; read must be enabled; enabled read requires authorized=true, exact intent and --online before transport or admission"});
-    // The session read keeps the same one-lease contract; only the traversal
-    // bound and the completeness reporting are added.
+    s["session"] = json!({
+        "intent":"LOGIN <username> boya",
+        "input":object(&["authorized","username","password","intent","read"], json!({
+            "authorized":{"type":"boolean"},"username":{"type":"string"},
+            "password":{"type":"string"},"intent":{"type":"string"},"read":{"oneOf":session}
+        }))
+    });
     s["session"]["description"] = json!(
         "One explicit in-memory CAS login to bykc followed by one sscv read operation; a semester_courses read may traverse at most the caller-declared maxPages declared pages under the same lease; no persistence, refresh, retry, writes or cookie adoption. Cookie values that read responses issue are retained only as in-memory screening secrets and are never persisted or transmitted."
     );
@@ -3037,9 +3353,8 @@ mod tests {
     /// A cookie value that happens to equal a generated page-summary key
     /// must not scrub adapter output it never wrote: ordinary pages whose
     /// source carries no occurrence of `count` still complete with their
-    /// page summaries intact when a later page issues `sid=count`. Only
-    /// retained source material (entries, failure payloads) is screened;
-    /// locally generated summary keys are not source data.
+    /// page summaries intact when a later page issues `sid=count`. The
+    /// summary values still undergo credential screening.
     #[test]
     fn traversal_preserves_pages_when_issued_value_matches_generated_key() {
         use std::io::Write;
@@ -3318,6 +3633,72 @@ mod tests {
     }
 
     #[test]
+    fn traversal_refuses_unreviewable_followup_cookie_without_an_envelope() {
+        use std::io::Write;
+        use std::os::unix::fs::DirBuilderExt;
+
+        let key = [0u8; 16];
+        let plain = br#"{"status":"0","data":{"content":[{"id":42}],"totalElements":2,"totalPages":2,"size":1,"number":0}}"#;
+        let first_body = STANDARD.encode(aes(plain, &key, true).unwrap().as_slice());
+        let server = Server::new(move |socket, index| match index {
+            0 => write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                first_body.len(),
+                first_body
+            )
+            .unwrap(),
+            1 => socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nSet-Cookie: malformed\r\n\r\n").unwrap(),
+            _ => panic!("unexpected third request"),
+        });
+        let client = reqwest::blocking::Client::builder()
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "boya-unreviewable-followup-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let governor = Governor::isolated_for_test(&path).unwrap();
+        let lease = net::acquire(&governor).unwrap();
+        let request = ReadRequest::Courses(PageRequest {
+            page_number: 0,
+            page_size: 1,
+            max_pages: 2,
+        });
+        let token = "fixture-boya-value";
+        let prepare_loopback = |token: &str, request: &ReadRequest| {
+            let (mut request, _) = BoyaClient::prepare(&client, token, request)?;
+            request.url_mut().set_scheme("http").unwrap();
+            request.url_mut().set_host(Some("127.0.0.1")).unwrap();
+            request.url_mut().set_port(Some(server.address.port())).unwrap();
+            Ok((request, Zeroizing::new(key)))
+        };
+        let output = BoyaClient::execute_with_followup(
+            &client,
+            lease,
+            prepare_loopback(token, &request).unwrap(),
+            ScreenedSecrets {
+                token,
+                session: None,
+                password: None,
+                issued: IssuedCookies::default(),
+            },
+            &request,
+            Some(42),
+            prepare_loopback,
+        );
+        assert_eq!(output.unwrap_err().code, "invalid_headers");
+        assert_eq!(server.requests.try_iter().count(), 2);
+        drop(governor);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn aes_known_block_and_padding() {
         let key = [0u8; 16];
         let encrypted = aes(&[0u8; 16], &key, true).unwrap();
@@ -3442,6 +3823,56 @@ mod tests {
             run(r#"[{"auth_token":"opaque123"}]"#, false).unwrap()["reason"],
             "invalid_input"
         );
+    }
+    #[test]
+    fn preview_requires_owner_presence_and_cannot_be_committed() {
+        for operation in ["select", "cancel", "check_in"] {
+            let request = json!({"operation":"preview_write","payload":{"intent":{
+                "operation":operation,"course_id":"42","owner_present":true
+            }}});
+            let preview = run(&request.to_string(), false).unwrap();
+            assert_eq!(preview["result"], "blocked");
+            assert_eq!(preview["operation"], operation);
+            assert_eq!(preview["course_id"], 42);
+            assert_eq!(preview["owner_present"], true);
+            assert_eq!(preview["committable"], false);
+            assert_eq!(preview["confirmation_available"], false);
+            assert_eq!(preview["write_performed"], false);
+            assert_eq!(preview["unknown_operation_data"], json!([
+                "endpoint", "method", "payload_contract", "idempotency_contract", "postcondition_contract"
+            ]));
+            let replay = json!({"operation":"commit_write","payload":preview});
+            assert_eq!(run(&replay.to_string(), true).unwrap()["reason"], "invalid_input");
+        }
+
+        let absent_owner = r#"{"operation":"preview_write","payload":{"intent":{"operation":"select","course_id":"42","owner_present":false}}}"#;
+        let refused = run(absent_owner, true).unwrap();
+        assert_eq!(refused["reason"], "owner_presence_required");
+        assert_eq!(refused["committable"], false);
+        assert!(refused.get("course_id").is_none());
+        for invalid in [
+            r#"{"operation":"preview_write","payload":{"intent":{"operation":"select","course_id":"42"}}}"#,
+            r#"{"operation":"preview_write","payload":{"intent":{"operation":"other","course_id":"42","owner_present":true}}}"#,
+            r#"{"operation":"preview_write","payload":{"intent":{"operation":"select","course_id":"42","owner_present":true,"committable":true}}}"#,
+            r#"{"operation":"preview_write","payload":{"intent":["select","42",true]}}"#,
+        ] {
+            assert_eq!(run(invalid, true).unwrap()["reason"], "invalid_input");
+        }
+    }
+
+    #[test]
+    fn preview_discriminators_require_strings() {
+        for request in [
+            r#"{"operation":{"preview_write":null},"payload":{"intent":{"operation":"select","course_id":"42","owner_present":true}}}"#,
+            r#"{"operation":"preview_write","payload":{"intent":{"operation":{"select":null},"course_id":"42","owner_present":true}}}"#,
+        ] {
+            assert_eq!(run(request, false).unwrap()["reason"], "invalid_input");
+        }
+    }
+
+    #[test]
+    fn commit_write_is_not_a_dispatch_operation() {
+        assert!(serde_json::from_str::<RunInput>(r#"{"operation":"commit_write"}"#).is_err());
     }
     #[test]
     fn positional_queries_are_refused() {
@@ -3702,6 +4133,40 @@ mod tests {
     }
 
     #[test]
+    fn later_cookie_withholds_carrying_pagination_numbers_only() {
+        let request = PageRequest {
+            page_number: 0,
+            page_size: 2,
+            max_pages: 2,
+        };
+        let mut traversal = CourseTraversal::new(&request);
+        assert!(matches!(
+            traversal.advance(&course_page(0, 3, 2, 2, [51, 52])),
+            Step::Continue
+        ));
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::SET_COOKIE, "sid=3".parse().unwrap());
+        let mut issued = IssuedCookies::default();
+        issued.absorb(&headers).unwrap();
+        assert!(matches!(
+            traversal.advance(&withheld_fallback(b"synthetic", None)),
+            Step::Done
+        ));
+
+        let output = traversal.envelope(&|bytes| issued.carries(bytes));
+        assert_eq!(output["result"], "fallback");
+        assert_eq!(output["complete"], false);
+        assert_eq!(output["incomplete_reason"], "credential_echo");
+        assert_eq!(output["entries"], json!([{"id":51},{"id":52}]));
+        assert_eq!(output["pagination"]["declared_total_elements"], Value::Null);
+        assert_eq!(output["pagination"]["declared_page_size"], 2);
+        assert_eq!(output["pagination"]["declared_total_pages"], 2);
+        assert_eq!(output["pagination"]["pages"], json!([
+            {"number":0,"count":2,"size":2,"total_elements":null,"total_pages":2}
+        ]));
+    }
+
+    #[test]
     fn course_pages_stop_at_the_source_declared_terminal() {
         let request = PageRequest {
             page_number: 0,
@@ -3748,6 +4213,136 @@ mod tests {
         assert_eq!(output["entry_count"], 20);
         assert_eq!(output["pagination"]["pages_fetched"], 1);
         assert_eq!(output["pagination"]["max_pages"], 1);
+    }
+
+    #[test]
+    fn reconciliation_preserves_page_facts_without_inferring_enrollment() {
+        let request = PageRequest { page_number: 0, page_size: 2, max_pages: 1 };
+        let read_request = ReadRequest::Courses(request.clone());
+        let secrets = ScreenedSecrets {
+            token: "", session: None, password: None, issued: IssuedCookies::default(),
+        };
+        for (total_elements, total_pages, complete) in [(2, 1, true), (4, 2, false)] {
+            let read = traverse(&request, &[course_page(0, total_elements, total_pages, 2, [42, 43])]);
+            assert_eq!(read["complete"], complete);
+            let mut output = reconcile(read.clone(), Some(42), &read_request, &secrets);
+            assert_eq!(output["reconciliation"], json!({"course_id":42,"enrollment":"unknown"}));
+            output.as_object_mut().unwrap().remove("reconciliation");
+            assert_eq!(output, read);
+            assert_eq!(output["pagination"]["pages"][0], json!({
+                "number":0,"count":2,"size":2,"total_elements":total_elements,"total_pages":total_pages
+            }));
+        }
+    }
+
+    #[test]
+    fn reconciliation_requires_complete_chosen_identity_evidence() {
+        let request = ReadRequest::Chosen(DateRequest {
+            start_date: "2026-09-01".into(), end_date: "2026-12-31".into(),
+        });
+        let secrets = ScreenedSecrets {
+            token: "", session: None, password: None, issued: IssuedCookies::default(),
+        };
+        for (rows, expected) in [
+            (json!([{"id":42}]), "enrolled"),
+            (json!([{"id":43}]), "not_enrolled"),
+            (json!([]), "not_enrolled"),
+            (json!([{"id":42},{"id":42}]), "unknown"),
+            (json!([{"id":42},{"name":"unidentified"}]), "unknown"),
+        ] {
+            let read = whole_list(json!({"result":"success","data":{"courseList":rows}}));
+            let output = reconcile(read, Some(42), &request, &secrets);
+            assert_eq!(output["reconciliation"]["enrollment"], expected);
+            assert!(output["pagination"].is_null());
+        }
+        let failed = whole_list(json!({"result":"fallback","fallback_reason":"synthetic"}));
+        let output = reconcile(failed, Some(42), &request, &secrets);
+        assert_eq!(output["reconciliation"]["enrollment"], "unknown");
+        assert_eq!(output["fallback_reason"], "synthetic");
+    }
+
+    #[test]
+    fn reconciliation_negative_requires_and_reports_the_requested_window() {
+        let read = whole_list(json!({"result":"success","data":{"courseList":[]}}));
+        let secrets = ScreenedSecrets {
+            token: "", session: None, password: None, issued: IssuedCookies::default(),
+        };
+        for (start, end, valid) in [
+            ("2026-09-01", "2026-09-30", true),
+            ("2026-10-01", "2026-10-31", true),
+            ("2028-02-29", "2028-02-29", true),
+            ("2026-02-29", "2026-03-01", false),
+            ("2026-10-31", "2026-10-01", false),
+            ("2026-9-01", "2026-09-30", false),
+            ("not a date", "2026-10-31", false),
+        ] {
+            let request = ReadRequest::Chosen(DateRequest { start_date: start.into(), end_date: end.into() });
+            let output = reconcile(read.clone(), Some(42), &request, &secrets);
+            let expected = if valid {
+                json!({"course_id":42,"enrollment":"not_enrolled","window":{"startDate":start,"endDate":end}})
+            } else {
+                json!({"course_id":42,"enrollment":"unknown"})
+            };
+            assert_eq!(output["reconciliation"], expected);
+        }
+    }
+
+    #[test]
+    fn reconciliation_withholds_token_password_and_issued_cookie_ids() {
+        let request = ReadRequest::Chosen(DateRequest {
+            start_date: "2026-09-01".into(), end_date: "2026-12-31".into(),
+        });
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::SET_COOKIE, "sid=430003; Path=/".parse().unwrap());
+        let mut issued = IssuedCookies::default();
+        issued.absorb(&headers).unwrap();
+        let secrets = ScreenedSecrets {
+            token: "410001", session: None, password: Some("420002"), issued,
+        };
+        for read in [
+            whole_list(json!({"result":"success","data":{"courseList":[]}})),
+            whole_list(withheld_fallback(b"synthetic", None)),
+        ] {
+            for target in [410001, 420002, 430003] {
+                let output = reconcile(read.clone(), Some(target), &request, &secrets);
+                assert_eq!(output["result"], "fallback");
+                assert_eq!(output["fallback_reason"], "sensitive_response_withheld");
+                assert!(output.get("reconciliation").is_none());
+                assert!(!output.to_string().contains(&target.to_string()));
+            }
+        }
+    }
+
+    #[test]
+    fn reconciliation_ignores_generated_keys_but_screens_annotation_values() {
+        let request = ReadRequest::Chosen(DateRequest {
+            start_date: "2026-09-01".into(),
+            end_date: "2026-12-31".into(),
+        });
+        let read = whole_list(json!({"result":"success","data":{"courseList":[]}}));
+        for (cookie, expected_result) in [
+            ("sid=window", "success"),
+            ("sid=not_enrolled", "fallback"),
+            ("sid=2026-09-01", "fallback"),
+            ("sid=2026-12-31", "fallback"),
+        ] {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::SET_COOKIE, cookie.parse().unwrap());
+            let mut issued = IssuedCookies::default();
+            issued.absorb(&headers).unwrap();
+            let secrets = ScreenedSecrets { token: "", session: None, password: None, issued };
+            let output = reconcile(read.clone(), Some(42), &request, &secrets);
+            assert_eq!(output["result"], expected_result);
+            if expected_result == "success" {
+                assert_eq!(output["reconciliation"], json!({
+                    "course_id":42,"enrollment":"not_enrolled",
+                    "window":{"startDate":"2026-09-01","endDate":"2026-12-31"}
+                }));
+            } else {
+                assert_eq!(output["fallback_reason"], "sensitive_response_withheld");
+                assert!(output.get("reconciliation").is_none());
+            }
+        }
     }
 
     #[test]
@@ -3961,6 +4556,128 @@ mod tests {
         let parsed = serde_json::from_str::<SessionInput>(object).unwrap();
         assert!(!parsed.authorized);
         assert_eq!(parsed.intent, "LOGIN user boya");
+    }
+
+    #[test]
+    fn run_and_cas_session_refuse_both_token_sources() {
+        for (token, url) in [("fixture", "not a URL"), ("", "")] {
+            let request = json!({"operation":"profile","payload":{
+                "auth_token":token,"final_token_url":url
+            }});
+            assert_eq!(run(&request.to_string(), true).unwrap(), json!({
+                "result":"blocked","reason":"invalid_input"
+            }));
+            let request = json!({
+                "authorized":true,"username":"user","password":"fixture","intent":"LOGIN user boya",
+                "read":{"operation":"profile","auth_token":token,"final_token_url":url}
+            });
+            assert_eq!(session(&request.to_string(), false).unwrap_err().code, "invalid_input");
+        }
+    }
+
+    #[test]
+    fn explicit_null_query_is_refused_instead_of_treated_as_absent() {
+        let direct = r#"{"operation":"profile","payload":{"query":null}}"#;
+        assert_eq!(run(direct, false).unwrap()["reason"], "invalid_input");
+        let session_input = |read: Value| json!({
+            "authorized":true,"username":"user","password":"fixture","intent":"LOGIN user boya","read":read
+        }).to_string();
+        let omitted = session_input(json!({"operation":"profile"}));
+        let present = session_input(json!({"operation":"profile","query":null}));
+        assert_eq!(session(&omitted, false).unwrap_err().code, "online_required");
+        assert_eq!(session(&present, false).unwrap_err().code, "invalid_input");
+    }
+
+    #[test]
+    fn request_for_validates_chosen_dates_and_page_bounds_before_authentication() {
+        for query in [
+            json!({"startDate":"2026-9-01","endDate":"2026-09-30"}),
+            json!({"startDate":"2026/09/01","endDate":"2026-09-30"}),
+            json!({"startDate":"2026-02-29","endDate":"2026-03-01"}),
+            json!({"startDate":"2026-09-30","endDate":"2026-09-01"}),
+        ] {
+            let payload = serde_json::from_value(json!({"query":query})).unwrap();
+            assert_eq!(request_for(RunOperation::Chosen, payload).unwrap_err().code, "invalid_input");
+        }
+        let valid = serde_json::from_value(json!({"query":{
+            "startDate":"2028-02-29","endDate":"2028-02-29"
+        }})).unwrap();
+        assert!(matches!(
+            request_for(RunOperation::Chosen, valid).unwrap(),
+            ReadRequest::Chosen(_)
+        ));
+        for (page_size, max_pages, valid) in [
+            (0, 1, false), (201, 1, false), (20, 0, false),
+            (20, MAX_TRAVERSAL_PAGES + 1, false), (1, 1, true), (200, MAX_TRAVERSAL_PAGES, true),
+        ] {
+            let payload = serde_json::from_value(json!({"query":{
+                "pageNumber":0,"pageSize":page_size,"maxPages":max_pages
+            }})).unwrap();
+            let result = request_for(RunOperation::SemesterCourses, payload);
+            if valid {
+                assert!(matches!(result.unwrap(), ReadRequest::Courses(_)));
+            } else {
+                assert_eq!(result.unwrap_err().code, "invalid_input");
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_reconciliation_is_refused_before_authentication() {
+        for read in [
+            r#"{"operation":"profile","reconcile_course_id":null}"#,
+            r#"["chosen",42,{"startDate":"2026-09-01","endDate":"2026-09-30"}]"#,
+            r#"{"operation":"profile","reconcile_course_id":42}"#,
+            r#"{"operation":"profile","reconcile_course_id":42,"reconcile_course_id":43}"#,
+        ] {
+            let input = format!(r#"{{"authorized":true,"username":"user","password":"synthetic","intent":"LOGIN user boya","read":{read}}}"#);
+            let Err(error) = session(&input, false) else {
+                panic!("malformed session read was accepted");
+            };
+            assert_eq!(error.code, "invalid_input");
+        }
+        let direct = r#"{"operation":"profile","payload":{"reconcile_course_id":null}}"#;
+        assert_eq!(run(direct, false).unwrap()["reason"], "invalid_input");
+    }
+
+    #[test]
+    fn schema_separates_read_and_preview_payloads() {
+        let schema = schema();
+        let direct = schema["input"]["oneOf"].as_array().unwrap();
+        let session_shapes = schema["session"]["input"]["properties"]["read"]["oneOf"]
+            .as_array().unwrap();
+        assert_eq!(direct.len(), 4);
+        assert_eq!(session_shapes.len(), 3);
+        let profile = &direct[0]["properties"]["payload"]["anyOf"][0];
+        assert_eq!(profile["additionalProperties"], false);
+        assert!(profile["properties"].get("reconcile_course_id").is_none());
+        assert_eq!(session_shapes[0]["additionalProperties"], false);
+        assert!(session_shapes[0]["properties"].get("reconcile_course_id").is_none());
+        let profile_with_query = r#"{"authorized":true,"username":"user","password":"synthetic","intent":"LOGIN user boya","read":{"operation":"profile","query":{"pageNumber":1,"pageSize":10}}}"#;
+        assert_eq!(session(profile_with_query, false).unwrap_err().code, "invalid_input");
+        for (index, operation) in [(1, "semester_courses"), (2, "chosen")] {
+            assert_eq!(direct[index]["properties"]["operation"]["const"], operation);
+            assert_eq!(session_shapes[index]["properties"]["operation"]["const"], operation);
+            assert_eq!(direct[index]["properties"]["payload"]["properties"]["reconcile_course_id"]["maximum"], u64::MAX);
+            assert_eq!(session_shapes[index]["properties"]["reconcile_course_id"]["maximum"], u64::MAX);
+        }
+        let preview = &direct[3]["properties"]["payload"];
+        assert_eq!(preview["additionalProperties"], false);
+        let properties = preview["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 1);
+        let intent = &properties["intent"]["properties"];
+        assert_eq!(intent["owner_present"], json!({"type":"boolean"}));
+        assert!(intent["course_id"]["pattern"]
+            .as_str().unwrap().contains(u64::MAX.to_string().as_str()));
+        for (id, reason) in [
+            ("18446744073709551615", "operation_contract_unverified"),
+            ("18446744073709551616", "invalid_course_id"),
+        ] {
+            let request = json!({"operation":"preview_write","payload":{"intent":{
+                "operation":"select", "course_id":id, "owner_present":true
+            }}});
+            assert_eq!(run(&request.to_string(), false).unwrap()["reason"], reason);
+        }
     }
 
     #[test]

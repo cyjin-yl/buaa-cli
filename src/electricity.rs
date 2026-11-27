@@ -4,8 +4,8 @@
 //! unauthenticated and lists other people's card and meter data, so returning
 //! it as degradation evidence would violate the restricted-disclosure
 //! requirement, and a caller-provided room or card is not an authorization
-//! oracle. The blocked [`run`] command therefore performs no campus request,
-//! no HTTPS probe and no state write; the observation API persists local data.
+//! oracle. The blocked branch of [`run`] performs no campus request,
+//! HTTPS probe or state write. Its offline poll records caller-supplied data.
 //!
 //! A meter is never implied. Both the request and the directory fixture demand
 //! an explicit binding of building, room and meter number from the reviewed
@@ -191,6 +191,16 @@ struct Input {
     threshold_kwh: Option<f64>,
     #[serde(default, deserialize_with = "interval")]
     poll_interval_seconds: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    balance_kwh: Option<f64>,
+    #[serde(default, deserialize_with = "timestamp")]
+    observed_at_unix_ms: Option<u64>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 fn invalid(message: &'static str) -> Error {
@@ -207,23 +217,49 @@ fn local_error() -> Error {
 /// A polling interval must be a whole number of seconds inside the accepted
 /// range; `null` and an absent field are equivalent.
 fn interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    match Option::<Value>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(Value::Number(value)) => {
-            // JSON Schema integers include integral floating representations.
-            let seconds = value
-                .as_f64()
-                .filter(|seconds| {
-                    seconds.is_finite()
-                        && *seconds >= 0.0
-                        && *seconds <= MAX_INTERVAL as f64
-                        && seconds.fract() == 0.0
-                })
-                .ok_or_else(|| serde::de::Error::custom("invalid polling interval"))?;
-            Ok(Some(seconds as u64))
-        }
-        _ => Err(serde::de::Error::custom("invalid polling interval")),
+    Option::<&RawValue>::deserialize(deserializer)?
+        .map(|raw| {
+            exact_unsigned(raw.get())
+                .filter(|n| *n <= MAX_INTERVAL)
+                .ok_or_else(|| serde::de::Error::custom("invalid polling interval"))
+        })
+        .transpose()
+}
+
+fn timestamp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    exact_unsigned(<&RawValue>::deserialize(deserializer)?.get())
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid observation time"))
+}
+
+// RawValue already validated JSON syntax. Strip insignificant trailing zeros
+// before applying the decimal exponent so even very long mantissas stay exact.
+fn exact_unsigned(token: &str) -> Option<u64> {
+    let magnitude = token.strip_prefix('-').unwrap_or(token);
+    if !magnitude.as_bytes().first()?.is_ascii_digit() {
+        return None;
     }
+    let (mantissa, exponent) = magnitude.split_once(['e', 'E']).unwrap_or((magnitude, "0"));
+    let digits = mantissa.bytes().filter(|&b| b != b'.');
+    let significant = digits.clone().skip_while(|&b| b == b'0');
+    let count = significant.clone().count();
+    if count == 0 {
+        return Some(0);
+    }
+    if token.starts_with('-') {
+        return None;
+    }
+    let zeros = digits.rev().take_while(|&b| b == b'0').count();
+    let fraction = mantissa.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let power = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_sub(fraction as i64)?
+        .checked_add(zeros as i64)?;
+    let value = significant.take(count - zeros).try_fold(0u64, |n, b| {
+        n.checked_mul(10)?.checked_add(u64::from(b - b'0'))
+    })?;
+    value.checked_mul(10u64.checked_pow(u32::try_from(power).ok()?)?)
 }
 
 fn parse_input(input: &str) -> Result<Input, Error> {
@@ -235,8 +271,12 @@ fn parse_input(input: &str) -> Result<Input, Error> {
     }
     let request: Input =
         serde_json::from_str(input).map_err(|_| invalid("invalid electricity input"))?;
-    if !matches!(request.operation.as_str(), "resolve" | "balance") {
-        return Err(invalid("operation must be resolve or balance"));
+    match request.operation.as_str() {
+        "poll" if request.threshold_kwh.is_some() => (),
+        "poll" => return Err(invalid("poll requires threshold_kwh")),
+        "resolve" | "balance"
+            if request.balance_kwh.is_none() && request.observed_at_unix_ms.is_none() => (),
+        _ => return Err(invalid("invalid electricity operation or observation fields")),
     }
     // The binding is a required member of the reviewed shape. Absent, null or
     // any other shape is refused here, before this process reads anything: an
@@ -287,16 +327,51 @@ fn blocked(operation: &str, online: bool) -> Value {
         "next_step":"An independently authorized scoped meter source, or a reviewed privacy-safe probe contract, is required before any remote implementation can be enabled."})
 }
 
-/// Validate stdin and report the precise pre-request safety blocker. Neither
-/// mode sends a request, opens the shared governor or writes any state at
-/// all; binding values are never echoed, hashed, persisted or treated as
-/// proof of permission. An absent binding is refused before this branch, so
-/// an account identity can never stand in for a dormitory or a meter. The
-/// separate observation API does keep local state, and it keeps only what its
-/// caller supplied.
+/// Record a caller-supplied offline poll or return the pre-request blocker.
 pub fn run(input: &str, online: bool) -> Result<Value, Error> {
+    run_with_store(input, online, Store::open)
+}
+
+fn run_with_store(
+    input: &str,
+    online: bool,
+    open_store: impl FnOnce() -> Result<Store, Error>,
+) -> Result<Value, Error> {
     let request = parse_input(input)?;
-    Ok(blocked(&request.operation, online))
+    if request.operation != "poll" {
+        return Ok(blocked(&request.operation, online));
+    }
+    let balance = request
+        .balance_kwh
+        .ok_or_else(|| invalid("poll requires balance_kwh"))?;
+    let timestamp = request
+        .observed_at_unix_ms
+        .ok_or_else(|| invalid("poll requires observed_at_unix_ms"))?;
+    if online {
+        return Ok(blocked(&request.operation, online));
+    }
+    if timestamp > now_unix_ms()? {
+        return Err(invalid("observation time is in the future"));
+    }
+    let binding = request
+        .binding
+        .as_ref()
+        .ok_or_else(|| invalid("missing meter binding"))?;
+    // A caller of observe_threshold can use the serialized binding as an
+    // opaque key; both entry points share the same per-key state.
+    let key = serde_json::to_string(&[&binding.building, &binding.room, &binding.meter_no])
+        .map_err(|_| local_error())?;
+    let store = open_store()?;
+    record_observation(
+        &store,
+        &key,
+        balance,
+        request.threshold_kwh,
+        ObservationTime::Poll {
+            timestamp,
+            interval_seconds: request.poll_interval_seconds.unwrap_or(MIN_POLL_SECONDS),
+        },
+    )
 }
 
 fn scalar(value: Option<&&RawValue>) -> Option<String> {
@@ -1650,10 +1725,12 @@ struct StoredState {
     threshold_kwh: Option<f64>,
     last_notified_at_unix_ms: Option<u64>,
     last_background_at_unix_ms: Option<u64>,
+    last_observed_at_unix_ms: Option<u64>,
 }
 
 struct Store {
     directory: File,
+    prefix: &'static str,
 }
 
 /// A per-key local lock over one observation state file.
@@ -1672,8 +1749,9 @@ struct KeyLock {
 }
 
 impl KeyLock {
-    fn acquire(directory: &File, key: &str) -> Result<Self, Error> {
-        let name = Store::lock_name(key);
+    fn acquire(store: &Store, key: &str) -> Result<Self, Error> {
+        let directory = &store.directory;
+        let name = store.file_name(key, "lock");
         let file = match governor::open_child(
             directory,
             &name,
@@ -1727,13 +1805,19 @@ impl Store {
         let _home = governor::open_directory(&home, false, false).map_err(|_| local_error())?;
         let directory = governor::open_directory(&home.join(PRIVATE_DIR), true, true)
             .map_err(|_| local_error())?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            prefix: "state",
+        })
     }
 
     #[cfg(test)]
     fn open_at(path: &std::path::Path) -> Result<Self, Error> {
         let directory = governor::open_directory(path, true, true).map_err(|_| local_error())?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            prefix: "state",
+        })
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -1748,17 +1832,13 @@ impl Store {
         Ok(())
     }
 
-    fn name(key: &str) -> String {
-        format!("state-{}.json", digest(key.as_bytes()))
-    }
-
-    fn lock_name(key: &str) -> String {
-        format!("state-{}.lock", digest(key.as_bytes()))
+    fn file_name(&self, key: &str, extension: &str) -> String {
+        format!("{}-{}.{extension}", self.prefix, digest(key.as_bytes()))
     }
 
     fn read(&self, key: &str) -> Result<StoredState, Error> {
         self.validate()?;
-        let name = Self::name(key);
+        let name = self.file_name(key, "json");
         let file = match governor::open_child(&self.directory, &name, libc::O_RDONLY) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1792,8 +1872,17 @@ impl Store {
     }
 
     fn write(&self, key: &str, state: &StoredState) -> Result<(), Error> {
+        self.write_with_sync(key, state, File::sync_all)
+    }
+
+    fn write_with_sync(
+        &self,
+        key: &str,
+        state: &StoredState,
+        sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> Result<(), Error> {
         self.validate()?;
-        let name = Self::name(key);
+        let name = self.file_name(key, "json");
         match governor::open_child(&self.directory, &name, libc::O_RDONLY) {
             Ok(file) => governor::validate_private_file(&file).map_err(|_| local_error())?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1823,13 +1912,19 @@ impl Store {
             {
                 return Err(local_error());
             }
-            self.directory.sync_all().map_err(|_| local_error())
+            Ok(())
         })();
         if result.is_err() {
             // SAFETY: the temporary was exclusively created by this call.
             unsafe { libc::unlinkat(self.directory.as_raw_fd(), temporary_name.as_ptr(), 0) };
         }
-        result
+        result?;
+        sync_directory(&self.directory).map_err(|_| {
+            Error::new(
+                "unknown_outcome",
+                "electricity state was replaced but its durability could not be confirmed",
+            )
+        })
     }
 }
 
@@ -1852,21 +1947,65 @@ fn observe_with(
     threshold_kwh: Option<f64>,
     background: bool,
 ) -> Result<Value, Error> {
+    record_observation(
+        store,
+        key,
+        balance_kwh,
+        threshold_kwh,
+        ObservationTime::Current { background },
+    )
+}
+
+enum ObservationTime {
+    Current {
+        background: bool,
+    },
+    Poll {
+        timestamp: u64,
+        interval_seconds: u64,
+    },
+}
+
+fn record_observation(
+    store: &Store,
+    key: &str,
+    balance_kwh: f64,
+    threshold_kwh: Option<f64>,
+    time: ObservationTime,
+) -> Result<Value, Error> {
     // The per-key local lock serializes the read, the transition and the
     // write of one observation, so two processes cannot both report the same
     // crossing or both consume the polling window. It synchronizes this
     // private cache only; it is not the shared request governor.
-    let _lock = KeyLock::acquire(&store.directory, key)?;
+    let _lock = KeyLock::acquire(store, key)?;
     let state = store.read(key)?;
-    let now = now_unix_ms()?;
+    let (now, background, interval_seconds) = match time {
+        ObservationTime::Current { background } => (now_unix_ms()?, background, MIN_POLL_SECONDS),
+        ObservationTime::Poll {
+            timestamp,
+            interval_seconds,
+        } => {
+            if state
+                .last_background_at_unix_ms
+                .max(state.last_observed_at_unix_ms)
+                .is_some_and(|last| timestamp <= last)
+            {
+                return Err(Error::new(
+                    "conflict",
+                    "poll timestamp must follow the previous observation",
+                ));
+            }
+            (timestamp, true, interval_seconds)
+        }
+    };
     if background
         && state
             .last_background_at_unix_ms
-            .is_some_and(|last| now.saturating_sub(last) < MIN_POLL_SECONDS * 1000)
+            .is_some_and(|last| now.saturating_sub(last) < interval_seconds * 1000)
     {
         return Err(Error::new(
             "request_gap",
-            "the background polling floor of 900 seconds has not elapsed",
+            "the polling interval since the previous observation has not elapsed",
         ));
     }
     let previous = match (state.threshold_kwh, threshold_kwh) {
@@ -1887,6 +2026,7 @@ fn observe_with(
     updated.version = 1;
     updated.last_balance_kwh = Some(balance_kwh);
     updated.threshold_kwh = threshold_kwh;
+    updated.last_observed_at_unix_ms = Some(now);
     if alert["notified"] == json!(true) {
         updated.last_notified_at_unix_ms = Some(now);
     }
@@ -1908,6 +2048,8 @@ fn observe_with(
 /// transition. The key is never stored in clear text; only its digest names
 /// the private state file and its lock file. A background observation inside
 /// the polling floor is refused before any state change.
+/// If the directory sync fails after replacement, `unknown_outcome` indicates
+/// that the observation may already be recorded.
 ///
 /// The balance is supplied by the caller. This function performs no network
 /// request and neither collects nor authenticates any real meter, but it
@@ -1944,16 +2086,20 @@ pub fn schema() -> Value {
     // so the conversion is unknown and is published as null, never assumed.
     let conversion = json!({"type":"null",
         "description":"Unknown conversion fact. No reviewed price-per-kilowatt-hour or unit mapping exists, so no conversion is applied to a balance or a threshold and null is reported in its place."});
-    json!({"input":{"type":"object","additionalProperties":false,
+    let mut schema = json!({"input":{"type":"object","additionalProperties":false,
         "required":["operation","binding","authorization_confirmed"],
-        "properties":{"operation":{"enum":["resolve","balance"]},"binding":binding,
+        "if":{"properties":{"operation":{"const":"poll"}}},
+        "then":{"required":["balance_kwh","observed_at_unix_ms","threshold_kwh"],"properties":{"threshold_kwh":{"type":"number"}}},
+        "else":{"properties":{"balance_kwh":false,"observed_at_unix_ms":false}},
+        "properties":{"operation":{"enum":["resolve","balance","poll"]},"binding":binding,
+            "balance_kwh":{"type":"number"},"observed_at_unix_ms":{"type":"integer","minimum":0,"maximum":u64::MAX,"description":"Unix milliseconds, supplied as an unsigned JSON integer no later than the current time."},
             "authorization_confirmed":{"const":true,"description":"Caller assertion only; it does not establish upstream permission."},
-            "threshold_kwh":{"type":["number","null"],"minimum":0,"description":"Absent and null are equivalent; no threshold means no alert state."},
+            "threshold_kwh":{"type":["number","null"],"minimum":0,"description":"Required and non-null for poll; absent and null are equivalent for resolve and balance."},
             "poll_interval_seconds":{"type":["integer","null"],"minimum":MIN_POLL_SECONDS,"maximum":MAX_INTERVAL,"description":"Absent and null are equivalent; a value below 900 seconds is refused locally."}}},
         "output":{"type":"object","additionalProperties":false,
             "required":["schema_version","type","operation","result","reason","message","online_requested","network_requests","https_probe","authorization","threshold_conversion","unimplemented","poll_floor_seconds","background_floor_seconds","cooldown_seconds","persisted_state","next_step"],
             "properties":{"schema_version":{"const":1},"type":{"const":"electricity"},
-                "operation":{"enum":["resolve","balance"]},"result":{"const":"blocked"},
+                "operation":{"enum":["resolve","balance","poll"]},"result":{"const":"blocked"},
                 "reason":{"const":"directory_authorization_and_raw_evidence_disclosure_conflict"},
                 "message":{"const":POLICY_MESSAGE},"online_requested":{"type":"boolean"},"network_requests":{"const":0},
                 "https_probe":{"const":"not_performed_due_to_directory_privacy_blocker"},
@@ -2001,6 +2147,14 @@ pub fn schema() -> Value {
             "threshold_transition":"Pure edge-triggered transition with a one-hour cooldown; the threshold conversion fact is null because no reviewed conversion exists.",
             "observe_threshold":"Persist the caller-supplied observation, its threshold, the observation timestamps and the digest of the caller key in the private directory (0700/0600) under a per-key local lock, and return the transition. Zero network requests: no meter is read or authenticated, and the per-key window is not the shared account governor."},
         "description":"The unauthenticated upstream directory exposes other people's card and meter data, so no remote request is made and no raw directory body is published. A meter is named only by an explicit building/room/meter-number binding from the reviewed allowlist shape; an absent binding is refused before any read, and an account identity, card number or credential is never inferred into one. A caller binding is an assertion, not proof of permission. Optional threshold and interval fields treat absent and null as equivalent; intervals below 900 seconds are refused locally and background observations respect the same floor. Threshold conversion facts are unknown and reported as null: no reviewed unit or price mapping exists. Chart history is read only from an active classic inline script, from object members literally named data, never from JavaScript strings or comments. Observations consume caller-supplied values only: no network request and no meter is read or authenticated, while the private state keeps the caller-supplied observation, its threshold, the observation timestamps and the digest of the caller key; the per-key local lock that serializes concurrent processes is a cache synchronization device, not the shared account governor. The blocked branch performs no request and persists nothing. Synthetic fixtures are not online service acceptance."})
+    ;
+    let blocked = schema["output"].take();
+    let mut poll = schema["library_output"]["observe_threshold"].clone();
+    poll["properties"]["alert"]["type"] = json!("object");
+    poll["properties"]["alert"]["description"] = json!("Edge-triggered transition for the required poll threshold.");
+    schema["output"] = json!({"type":"object", "properties":{"threshold_conversion":conversion},
+        "oneOf":[blocked, poll], "description":"After local replacement a directory sync failure returns unknown_outcome. The reading may already be recorded."});
+    schema
 }
 
 #[cfg(test)]
@@ -2874,6 +3028,221 @@ mod tests {
             assert!(!result.to_string().contains("synthetic-private"));
             assert!(result["threshold_conversion"].is_null());
         }
+    }
+
+    fn poll_input(balance: f64, timestamp: u64) -> Value {
+        json!({"operation":"poll", "authorization_confirmed":true,
+            "binding":{"building":"Synthetic", "room":"101", "meter_no":"Test"},
+            "balance_kwh":balance, "threshold_kwh":10, "observed_at_unix_ms":timestamp})
+    }
+
+    #[test]
+    fn online_poll_blocks_before_opening_storage() {
+        let output = run_with_store(&poll_input(8.0, 1).to_string(), true, || {
+            panic!("blocked poll must not open the private state directory")
+        })
+        .unwrap();
+        assert_eq!(output["result"], "blocked");
+        assert_eq!(output["operation"], "poll");
+        assert_eq!(output["online_requested"], true);
+        assert_eq!(output["network_requests"], 0);
+        assert_eq!(output["reason"], "directory_authorization_and_raw_evidence_disclosure_conflict");
+        assert!(!output.to_string().contains("Synthetic"));
+    }
+
+    #[test]
+    fn meter_poll_shares_threshold_state_with_foreground_observations() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let key = r#"["Synthetic","101","Test"]"#;
+        let poll = |balance, timestamp| {
+            run_with_store(&poll_input(balance, timestamp).to_string(), false, || {
+                Ok(fixture.store())
+            })
+            .unwrap()
+        };
+        let baseline = poll(12.0, 1_000_000);
+        assert_eq!(baseline["alert"]["notified"], false);
+        let crossing = observe_with(&store, key, 8.0, Some(10.0), false).unwrap();
+        assert_eq!(crossing["alert"]["transition"], "below_threshold");
+        assert_eq!(crossing["alert"]["previous_balance_kwh"], 12.0);
+        assert_eq!(crossing["alert"]["notified"], true);
+
+        // The next poll must have a timestamp in a later millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let timestamp = now_unix_ms().unwrap();
+        let repeated = poll(8.0, timestamp);
+        assert_eq!(repeated["alert"]["previous_balance_kwh"], 8.0);
+        assert!(repeated["alert"]["transition"].is_null());
+        assert_eq!(repeated["alert"]["notified"], false);
+        let state = store.read(key).unwrap();
+        assert_eq!(state.last_observed_at_unix_ms, Some(timestamp));
+        assert_eq!(state.last_background_at_unix_ms, Some(timestamp));
+
+        let refused = observe_with(&store, key, 12.0, Some(10.0), true).unwrap_err();
+        assert_eq!(refused.code, "request_gap");
+        let reverse = observe_with(&store, key, 12.0, Some(10.0), false).unwrap();
+        assert_eq!(reverse["alert"]["transition"], "above_threshold");
+        assert_eq!(reverse["alert"]["cooldown_suppressed"], true);
+        assert_eq!(reverse["alert"]["notified"], false);
+    }
+
+    #[test]
+    fn poll_rejects_timestamps_at_or_before_a_foreground_observation() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let key = r#"["Synthetic","101","Test"]"#;
+        let before = now_unix_ms().unwrap();
+        observe_with(&store, key, 12.0, Some(10.0), false).unwrap();
+        let state = store.read(key).unwrap();
+        let observed = state.last_observed_at_unix_ms.unwrap();
+        assert!((before..=now_unix_ms().unwrap()).contains(&observed));
+        assert_eq!(state.last_background_at_unix_ms, None);
+
+        for timestamp in [observed - 1, observed] {
+            let refused = record_observation(
+                &store,
+                key,
+                9.0,
+                Some(10.0),
+                ObservationTime::Poll {
+                    timestamp,
+                    interval_seconds: MIN_POLL_SECONDS,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(refused.code, "conflict");
+        }
+        let preserved = store.read(key).unwrap();
+        assert_eq!(preserved.last_balance_kwh, Some(12.0));
+        assert_eq!(preserved.last_observed_at_unix_ms, Some(observed));
+        assert_eq!(preserved.last_background_at_unix_ms, None);
+        assert_eq!(preserved.last_notified_at_unix_ms, None);
+    }
+
+    #[test]
+    fn directory_sync_failure_reports_unknown_after_installing_state() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let state = StoredState {
+            version: 1,
+            last_balance_kwh: Some(9.0),
+            last_background_at_unix_ms: Some(1_900_000),
+            ..StoredState::default()
+        };
+        let error = store
+            .write_with_sync("meter", &state, |_| {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "unknown_outcome");
+        let installed = store.read("meter").unwrap();
+        assert_eq!(installed.last_balance_kwh, Some(9.0));
+        assert_eq!(installed.last_background_at_unix_ms, Some(1_900_000));
+    }
+
+    #[test]
+    fn poll_integer_fields_admit_exact_json_integer_spellings() {
+        let input = |timestamp, interval| format!(
+            r#"{{"operation":"poll","binding":{{"building":"Synthetic","room":"101","meter_no":"Test"}},"authorization_confirmed":true,"balance_kwh":2,"threshold_kwh":1,"observed_at_unix_ms":{timestamp},"poll_interval_seconds":{interval}}}"#
+        );
+        for (timestamp, interval) in [
+            ("901000", "899.99999999999999"),
+            ("901000", "2147483647.00000001"),
+            ("901000.00000000001", "900"),
+            ("18446744073709551616", "900"),
+            ("null", "900"),
+            (r#"{"$serde_json::private::RawValue":"901000"}"#, "900"),
+            ("901000", r#"{"$serde_json::private::RawValue":"900"}"#),
+        ] {
+            let error = run_with_store(&input(timestamp, interval), false, || {
+                panic!("invalid poll must not open storage")
+            })
+            .unwrap_err();
+            assert_eq!(error.code, "invalid_input");
+        }
+        let fixture = Fixture::new();
+        let poll = |timestamp, interval| {
+            run_with_store(&input(timestamp, interval), false, || Ok(fixture.store()))
+        };
+        assert!(poll("-0.0", "null").is_ok());
+        assert!(poll("901000.0", "90e1").is_ok());
+        assert_eq!(poll("901e3", "900.00").unwrap_err().code, "conflict");
+    }
+
+    #[test]
+    fn poll_success_schema_requires_an_alert_object() {
+        let schema = schema();
+        let success = &schema["output"]["oneOf"][1];
+        assert!(success["required"].as_array().unwrap().contains(&json!("alert")));
+        assert_eq!(success["properties"]["alert"]["type"], "object");
+        assert_eq!(
+            schema["library_output"]["observe_threshold"]["properties"]["alert"]["type"],
+            json!(["object", "null"])
+        );
+    }
+
+    #[test]
+    fn poll_rejects_early_and_stale_readings_without_consuming_an_edge() {
+        let fixture = Fixture::new();
+        let poll = |balance, timestamp| {
+            run_with_store(&poll_input(balance, timestamp).to_string(), false, || {
+                Ok(fixture.store())
+            })
+        };
+        assert!(poll(12.0, 1_000_000).unwrap()["alert"]["transition"].is_null());
+        assert_eq!(poll(9.0, 1_899_999).unwrap_err().code, "request_gap");
+        assert_eq!(poll(9.0, 999_999).unwrap_err().code, "conflict");
+        assert_eq!(poll(9.0, 1_000_000).unwrap_err().code, "conflict");
+
+        let crossing = poll(10.0, 1_900_000).unwrap();
+        assert_eq!(crossing["alert"]["previous_balance_kwh"], 12.0);
+        assert_eq!(crossing["alert"]["transition"], "below_threshold");
+        assert_eq!(crossing["alert"]["notified"], true);
+        assert_eq!(crossing["network_requests"], 0);
+
+        let same_side = poll(8.0, 2_800_000).unwrap();
+        assert!(same_side["alert"]["transition"].is_null());
+        assert_eq!(same_side["alert"]["notified"], false);
+    }
+
+    #[test]
+    fn poll_honors_a_longer_interval_and_keeps_meters_separate() {
+        let fixture = Fixture::new();
+        let poll = |input: Value| run_with_store(&input.to_string(), false, || Ok(fixture.store()));
+        poll(poll_input(12.0, 1_000_000)).unwrap();
+
+        let mut other = poll_input(8.0, 1_000_000);
+        other["binding"]["meter_no"] = json!("Second");
+        assert!(poll(other).unwrap()["alert"]["transition"].is_null());
+
+        let mut early = poll_input(8.0, 1_900_000);
+        early["poll_interval_seconds"] = json!(1_800);
+        assert_eq!(poll(early).unwrap_err().code, "request_gap");
+        let mut recovery = poll_input(8.0, 2_800_000);
+        recovery["poll_interval_seconds"] = json!(1_800);
+        assert_eq!(poll(recovery).unwrap()["alert"]["transition"], "below_threshold");
+    }
+
+    #[test]
+    fn poll_invalid_inputs_do_not_open_storage() {
+        let check = |input: Value| {
+            let error = run_with_store(&input.to_string(), false, || {
+                panic!("invalid poll must not open the private state directory")
+            })
+            .unwrap_err();
+            assert_eq!(error.code, "invalid_input");
+        };
+        for field in ["balance_kwh", "observed_at_unix_ms", "threshold_kwh"] {
+            let mut missing = poll_input(12.0, 1);
+            missing.as_object_mut().unwrap().remove(field);
+            check(missing);
+
+            let mut null = poll_input(12.0, 1);
+            null[field] = Value::Null;
+            check(null);
+        }
+        check(poll_input(12.0, u64::MAX));
     }
 
     #[test]

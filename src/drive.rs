@@ -5,15 +5,15 @@
 //! OAuth authorization state, every token-exchange path, the `/dir/list`
 //! attribute/order contract, transfers, and every mutation commit or
 //! postcondition check.
-//! The OAuth authorization state is admitted as a private random
-//! single-consumption binding (HMAC-SHA256 over the armed session's host, CSRF,
-//! challenge and a fresh random nonce); the token exchange keeps its sealed
-//! in-memory sink, so the consumed code never reaches output, argv or the log.
+//! The OAuth browser entry is known, but binding a locally generated state
+//! to the deployed callback is unconfirmed. The callback keeps the sealed
+//! in-memory sink for a matching binding.
 use crate::governor::{Governor, Outcome};
 use crate::net::Error;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(test)]
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,6 +163,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 const STATE_FILE: &str = "oauth-state";
+#[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -181,11 +182,29 @@ fn state_directory() -> Result<std::path::PathBuf, Error> {
 fn state_file_path() -> Result<std::path::PathBuf, Error> {
     Ok(state_directory()?.join(STATE_FILE))
 }
-/// Arm a fresh private single-consumption binding from the admitted login
-/// challenge, persist it for the callback, and build the authorization URL.
-/// The historical fixed state is refused: every binding derives from this
-/// session's nonce, so a code without the matching armed binding is refused.
-fn arm_authorization(host: &str, challenge: &LoginChallenge) -> Result<Url, Error> {
+fn locked_state(create: bool) -> Result<std::fs::File, Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(create)
+        .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(state_file_path()?)
+        .map_err(|error| if !create && error.kind() == std::io::ErrorKind::NotFound {
+            err("oauth_state_already_consumed")
+        } else { err("oauth_state_storage_unavailable") })?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|_| err("oauth_state_storage_unavailable"))?;
+    Ok(file)
+}
+/// Exercise the private callback binding without initiating a browser flow.
+#[cfg(test)]
+fn arm_authorization(host: &str, challenge: &LoginChallenge) -> Result<String, Error> {
+    arm_authorization_with_sync(host, challenge, std::fs::File::sync_all)
+}
+/// `sync` runs after the armed binding is written while the exclusive lock is
+/// still held; tests inject a failing sync to exercise the uncertain outcome.
+#[cfg(test)]
+fn arm_authorization_with_sync(
+    host: &str,
+    challenge: &LoginChallenge,
+    sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<String, Error> {
     let nonce: Zeroizing<[u8; 32]> = Zeroizing::new({
         let mut bytes = [0_u8; 32];
         openssl::rand::rand_bytes(&mut bytes).map_err(|_| err("oauth_state_entropy_unavailable"))?;
@@ -195,8 +214,8 @@ fn arm_authorization(host: &str, challenge: &LoginChallenge) -> Result<Url, Erro
     let mut mac = HmacSha256::new_from_slice(key.as_bytes()).map_err(|_| err("oauth_state_binding_invalid"))?;
     mac.update(nonce.as_slice());
     let binding = hex(&mac.finalize().into_bytes());
-    let path = state_file_path()?;
-    if path.exists() && !std::fs::read(&path).map(|bytes| bytes.is_empty()).unwrap_or(true) {
+    let mut file = locked_state(true)?;
+    if file.metadata().map_err(|_| err("oauth_state_storage_unavailable"))?.len() != 0 {
         return Err(err("oauth_state_already_armed"));
     }
     let mut text = Zeroizing::new(String::new());
@@ -205,30 +224,44 @@ fn arm_authorization(host: &str, challenge: &LoginChallenge) -> Result<Url, Erro
     text.push_str(&binding);
     text.push('\0');
     text.push_str(&hex(nonce.as_slice()));
-    let mut written = Zeroizing::new(std::fs::write(&path, text.as_bytes()).map_err(|_| err("oauth_state_write_failed"))?);
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|_| err("oauth_state_write_failed"))?;
-    written.zeroize();
-    authorization_url(host, &binding)
-}
-fn authorization_url(host: &str, state: &str) -> Result<Url, Error> {
-    let mut url = base(host)?;
-    url.set_path("/login/oauth");
-    url.query_pairs_mut().append_pair("state", state);
-    Ok(url)
+    file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|_| err("oauth_state_write_failed"))?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|_| err("oauth_state_write_failed"))?;
+    sync(&file).map_err(|_| {
+        Error::new(
+            "oauth_state_arm_uncertain",
+            "oauth state was armed but its durability could not be confirmed",
+        )
+    })?;
+    Ok(binding)
 }
 /// Consume the armed binding exactly once: the callback location must carry the
 /// armed binding as its `state` pair and a code, the location's host must be the
 /// credential authority, and the state pair must be unique. The code is sealed
-/// in memory and never echoed; the persisted state is wiped on success only.
+/// in memory and never echoed; the persisted state is truncated and synced
+/// before the sink is released. A failed post-truncation sync reports
+/// `oauth_state_consumption_uncertain` because the wipe may already be durable.
 fn consume(location: &str) -> Result<AuthorizationSink, Error> {
+    consume_with_sync(location, std::fs::File::sync_all)
+}
+/// `sync` runs after the truncation while the exclusive lock is still held;
+/// tests inject a failing sync to exercise the uncertain outcome.
+fn consume_with_sync(
+    location: &str,
+    sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<AuthorizationSink, Error> {
     let url = Url::parse(location).map_err(|_| err("oauth_callback_location_invalid"))?;
-    if url.scheme() != "https" || url.host_str() != Some(AUTHORITY_HOST) {
+    if url.scheme() != "https" || url.host_str() != Some(AUTHORITY_HOST) || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some() {
         return Err(err("oauth_callback_host_unsupported"));
     }
     if url.fragment().is_some() {
         return Err(err("oauth_callback_fragment_unsupported"));
     }
+    if url.path() != "/anyshare/oauth2/login/callback" {
+        return Err(err("oauth_callback_path_unsupported"));
+    }
+    let mut scope_seen = false;
     let mut states = 0_usize;
     let mut state = None;
     let mut code: Option<Zeroizing<String>> = None;
@@ -244,14 +277,16 @@ fn consume(location: &str) -> Result<AuthorizationSink, Error> {
                 }
                 code = Some(Zeroizing::new(value.into_owned()));
             }
+            "scope" if !scope_seen => scope_seen = true,
             _ => return Err(err("oauth_callback_field_unexpected")),
         }
     }
     if states != 1 || state.is_none() || code.as_ref().is_none_or(|value| value.is_empty()) {
         return Err(err("oauth_callback_field_missing"));
     }
-    let path = state_file_path()?;
-    let stored = std::fs::read(&path).map_err(|_| err("oauth_state_already_consumed"))?;
+    let mut file = locked_state(false)?;
+    let mut stored = Zeroizing::new(Vec::new());
+    file.read_to_end(&mut stored).map_err(|_| err("oauth_state_storage_unavailable"))?;
     if stored.is_empty() {
         return Err(err("oauth_state_already_consumed"));
     }
@@ -275,7 +310,13 @@ fn consume(location: &str) -> Result<AuthorizationSink, Error> {
         return Err(err("oauth_callback_code_too_long"));
     }
     let digest = hex(&Sha256::digest(code.as_bytes()));
-    std::fs::write(&path, b"").map_err(|_| err("oauth_state_write_failed"))?;
+    file.set_len(0).map_err(|_| err("oauth_state_write_failed"))?;
+    sync(&file).map_err(|_| {
+        Error::new(
+            "oauth_state_consumption_uncertain",
+            "oauth state was consumed but the truncation's durability could not be confirmed",
+        )
+    })?;
     Ok(AuthorizationSink {
         code: Zeroizing::new(code.to_string()),
         digest,
@@ -497,10 +538,8 @@ fn response_contains_secret(bytes: &[u8], content_type: Option<&str>, secret: &s
 
 /// Authorization-URL production is blocked: the historical fixed state is not
 /// a private single-consumption binding, and token exchange has no sink.
-/// The admitted production flow is the `auth_url` dispatch, which arms a fresh
-/// private binding from the operator-supplied login challenge and persists it
-/// for the callback. A bare call without an armed challenge has no session to
-/// bind, so it is refused rather than emitting a historical fixed state.
+/// A bare call lacks a login challenge. The CLI also refuses a supplied
+/// challenge until the deployment can bind the generated state to its callback.
 pub fn auth_url(host: &str) -> Result<Url, Error> {
     let _ = base(host)?;
     Err(err("oauth_authorization_requires_login_challenge"))
@@ -1345,12 +1384,7 @@ impl Intent {
         if self.operation == Mutation::Upload {
             self.byte_length
                 .ok_or_else(|| err("upload_length_required"))?;
-            if !self.local_sha256.as_ref().is_some_and(|value| {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            }) {
+            if !self.local_sha256.as_deref().is_some_and(sha256_string) {
                 return Err(err("upload_digest_required"));
             }
         } else if self.byte_length.is_some() || self.local_sha256.is_some() {
@@ -1367,6 +1401,163 @@ pub struct Preview {
     intent: Intent,
     confirmation: String,
 }
+
+#[derive(Serialize)]
+struct ObjectVersion {
+    docid: String,
+    rev: String,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct WriteObservation {
+    parent_rev: String,
+    source: Option<ObjectVersion>,
+    target: Option<ObjectVersion>,
+}
+
+// Use the same map-only decoder as Intent, including for nested evidence.
+macro_rules! drive_object {
+    ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields { $($field: $ty),+ }
+                let fields: Fields = object(input)?;
+                Ok(Self { $($field: fields.$field),+ })
+            }
+        }
+    };
+}
+
+drive_object!(ObjectVersion { docid: String, rev: String, sha256: String });
+
+impl<'de> Deserialize<'de> for WriteObservation {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        // Both observations must be explicit. Null asserts absence.
+        fn presence<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<ObjectVersion>, D::Error> {
+            Option::deserialize(input)
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            parent_rev: String,
+            #[serde(deserialize_with = "presence")]
+            source: Option<ObjectVersion>,
+            #[serde(deserialize_with = "presence")]
+            target: Option<ObjectVersion>,
+        }
+        let fields: Fields = object(input)?;
+        Ok(Self { parent_rev: fields.parent_rev, source: fields.source, target: fields.target })
+    }
+}
+
+fn sha256_string(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn observed_confirmation(intent: &Intent, observation: &WriteObservation) -> Result<String, Error> {
+    intent.exact()?;
+    if observation.parent_rev.is_empty()
+        || observation.source.as_ref().map(|v| (v.docid.as_str(), v.rev.as_str()))
+            != intent.source_docid.as_deref().zip(intent.source_rev.as_deref())
+        || [&observation.source, &observation.target].into_iter().flatten().any(|version| {
+            version.docid.is_empty() || version.rev.is_empty() || !sha256_string(&version.sha256)
+        })
+    {
+        return Err(err("mutation_observation_mismatch_or_invalid"));
+    }
+    if intent.overwrites == Some(false) && observation.target.is_some() {
+        return Err(err("mutation_preview_drift"));
+    }
+    let bytes = Zeroizing::new(serde_json::to_vec(&("drive_observed_preview_v1", intent, observation))
+        .map_err(|_| err("invalid_intent"))?);
+    Ok(digest(&bytes))
+}
+
+fn claim_confirmation(confirmation: &str) -> Result<(), Error> {
+    #[cfg(test)]
+    if let Some(home) = std::env::var_os("BUAA_TEST_HOME") {
+        return claim_in_home(std::path::Path::new(&home), confirmation);
+    }
+    let home = crate::governor::identity_home().map_err(|_| err("mutation_admission_storage_unavailable"))?;
+    claim_in_home(&home, confirmation)
+}
+
+fn claim_in_home(home: &std::path::Path, confirmation: &str) -> Result<(), Error> {
+    let home_directory = crate::governor::open_directory(home, false, false)
+        .map_err(|_| err("mutation_admission_storage_unavailable"))?;
+    let directory = crate::governor::open_directory(&home.join(".buaa-cli-drive-admissions"), true, true)
+        .map_err(|_| err("mutation_admission_storage_unavailable"))?;
+    let file = crate::governor::open_child(&directory, confirmation, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
+        .map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists {
+            err("mutation_preview_already_consumed")
+        } else {
+            err("mutation_admission_storage_unavailable")
+        })?;
+    file.sync_all().and_then(|()| directory.sync_all()).and_then(|()| home_directory.sync_all())
+        .map_err(|_| err("mutation_admission_durability_unknown"))
+}
+
+struct RetainedPage {
+    cursor: Option<Secret>,
+    next_cursor: Option<Secret>,
+    complete: bool,
+    docids: Vec<String>,
+}
+
+drive_object!(RetainedPage { cursor: Option<Secret>, next_cursor: Option<Secret>, complete: bool, docids: Vec<String> });
+
+fn audit_pages(pages: &[RetainedPage]) -> Value {
+    let mut expected = None;
+    let mut complete = false;
+    let mut ids = BTreeSet::new();
+    let mut cursors = BTreeSet::new();
+    let mut pages_admitted = 0;
+    let mut entries_admitted = 0;
+    let mut reason = "continuation_page_missing";
+    for page in pages {
+        let cursor = page.cursor.as_ref().map(|value| value.0.as_str());
+        let next = page.next_cursor.as_ref().map(|value| value.0.as_str());
+        if complete {
+            reason = "page_after_terminal";
+            complete = false;
+            break;
+        }
+        if cursor != expected {
+            reason = "continuation_cursor_mismatch";
+            break;
+        }
+        if page.complete != next.is_none()
+            || next.is_some_and(|value| value.is_empty() || value.len() > MAX_CURSOR_LEN)
+        {
+            reason = "page_terminal_contract_invalid";
+            break;
+        }
+        if next.is_some_and(|value| !cursors.insert(value)) {
+            reason = "continuation_cursor_repeated";
+            break;
+        }
+        if ids.len().saturating_add(page.docids.len()) > MAX_SNAPSHOT_ENTRIES {
+            reason = "snapshot_bound_exceeded";
+            break;
+        }
+        if page.docids.iter().any(|id| id.is_empty() || !ids.insert(id.as_str())) {
+            reason = "snapshot_duplicate_or_invalid_entry";
+            break;
+        }
+        pages_admitted += 1;
+        entries_admitted = ids.len();
+        expected = next;
+        complete = page.complete;
+    }
+    json!({"status":if complete { "structured" } else { "degraded" },
+        "source":"operator_supplied","network_performed":false,"complete":complete,
+        "pages_admitted":pages_admitted,"entries_admitted":entries_admitted,
+        "fallback_reason":if complete { None } else { Some(reason) }})
+}
+
 impl Preview {
     pub fn new(intent: Intent) -> Result<Self, Error> {
         intent.exact()?;
@@ -1519,8 +1710,18 @@ enum Input {
         length: u64,
         raw_base64: Secret,
     },
+    AuditPages {
+        pages: Vec<RetainedPage>,
+    },
     Preview {
         intent: Intent,
+        observation: Option<WriteObservation>,
+    },
+    Commit {
+        intent: Intent,
+        observation: WriteObservation,
+        confirmation: Secret,
+        explicit: bool,
     },
 }
 impl Input {
@@ -1603,7 +1804,9 @@ impl Input {
                 length: u64,
                 raw_base64: Secret
             }),
-            "preview" => decode!(Preview { intent: Intent }),
+            "audit_pages" => decode!(AuditPages { pages: Vec<RetainedPage> }),
+            "preview" => decode!(Preview { intent: Intent, observation: Option<WriteObservation> }),
+            "commit" => decode!(Commit { intent: Intent, observation: WriteObservation, confirmation: Secret, explicit: bool }),
             _ => Err(<serde_json::Error as serde::de::Error>::custom(
                 "unknown operation",
             )),
@@ -1636,22 +1839,13 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                 host,
                 raw_base64,
             } => {
-                // A pending binding must be refused before any challenge
-                // material is read, so a leftover state never masks the reason.
-                let challenge = match raw_base64 {
-                    None => Err(err("oauth_authorization_requires_login_challenge")),
-                    Some(raw) => {
-                        let challenge_bytes = Zeroizing::new(
-                            STANDARD
-                                .decode(raw.0.as_bytes())
-                                .map_err(|_| err("invalid_base64"))?,
-                        );
-                        LoginChallenge::parse(&challenge_bytes)
-                            .map_err(|_| err("oauth_authorization_requires_login_challenge"))
-                    }
-                }?;
-                let url = arm_authorization(&host, &challenge)?;
-                json!({"status":"structured","network_performed":false,"armed":true,"authorization_url":url.to_string()})
+                let _ = base(&host)?;
+                if raw_base64.is_none() {
+                    return Err(err("oauth_authorization_requires_login_challenge"));
+                }
+                json!({"status":"blocked","network_performed":false,"armed":false,
+                    "reason":"deployment_state_handoff_unconfirmed",
+                    "observed_browser_entry_path":"/anyshare/oauth2/login"})
             }
             Input::LoginChallenge {
                 raw_base64,
@@ -1817,8 +2011,35 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                     }
                 }
             }
-            Input::Preview { intent } => {
+            Input::AuditPages { pages } => {
+                if pages.len() > 1000 {
+                    return Err(err("snapshot_bound_exceeded"));
+                }
+                audit_pages(&pages)
+            }
+            Input::Preview { intent, observation: Some(observation) } => {
+                let confirmation = observed_confirmation(&intent, &observation)?;
+                json!({"status":"structured","preview":{"confirmation":confirmation,
+                    "preview_immutable":true,"evidence_source":"operator_supplied",
+                    "commit_scope":"offline_admission_only"},"network_performed":false})
+            }
+            Input::Preview { intent, observation: None } => {
                 json!({"status":"structured","preview":Preview::new(intent)?.inspect()})
+            }
+            Input::Commit { intent, observation, confirmation, explicit } => {
+                if online {
+                    return Err(err("remote_mutation_contract_unconfirmed"));
+                }
+                if !explicit || !sha256_string(&confirmation.0) {
+                    return Err(err("explicit_confirmation_required"));
+                }
+                let expected = observed_confirmation(&intent, &observation)?;
+                if !constant_time_equal(expected.as_bytes(), confirmation.0.as_bytes()) {
+                    return Err(err("mutation_preview_drift"));
+                }
+                claim_confirmation(&expected)?;
+                json!({"status":"structured","admission":"recorded","network_performed":false,
+                    "mutation_performed":false,"remote_postcondition":"unknown"})
             }
         })
     };
@@ -1868,6 +2089,13 @@ pub fn schema() -> Value {
                 "required":["source_docid","source_rev"],
                 "properties":{"source_docid":string,"source_rev":string,"byte_length":{"type":"null"},
                     "local_sha256":{"type":"null"},"ondup":{"type":"null"},"overwrites":{"type":"null"}}}}]});
+    let sha256 = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let version = json!({"anyOf":[{"type":"null"},
+        {"type":"object","additionalProperties":false,"required":["docid","rev","sha256"],
+            "properties":{"docid":nonempty,"rev":nonempty,"sha256":sha256}}]});
+    let observation = json!({"type":"object","additionalProperties":false,
+        "required":["parent_rev","source","target"],
+        "properties":{"parent_rev":nonempty,"source":version,"target":version}});
     let mut branches = Vec::new();
     for (operation, required, mut properties) in [
         ("auth_url", vec!["host"], json!({"host":string,"raw_base64":optional_string})),
@@ -1914,7 +2142,13 @@ pub fn schema() -> Value {
             vec!["action", "manifest", "docid", "rev", "length", "raw_base64"],
             json!({"action":{"enum":["record","verify"]},"manifest":{"type":"object","required":["records"],"properties":{"records":{"type":"object","additionalProperties":{"type":"string"}}}},"docid":string,"rev":string,"length":integer,"raw_base64":string}),
         ),
-        ("preview", vec!["intent"], json!({"intent":intent})),
+        ("preview", vec!["intent"], json!({"intent":intent,"observation":{"anyOf":[observation,{"type":"null"}]}})),
+        ("commit", vec!["intent","observation","confirmation","explicit"],
+            json!({"intent":intent,"observation":observation,"confirmation":sha256,"explicit":{"type":"boolean"}})),
+        ("audit_pages", vec!["pages"], json!({"pages":{"type":"array","maxItems":1000,
+            "items":{"type":"object","additionalProperties":false,"required":["complete","docids"],
+                "properties":{"cursor":optional_string,"next_cursor":optional_string,"complete":{"type":"boolean"},
+                    "docids":{"type":"array","maxItems":MAX_SNAPSHOT_ENTRIES,"items":nonempty}}}}})),
     ] {
         properties["operation"] = json!({"const":operation});
         let mut required = required;
@@ -1933,7 +2167,8 @@ pub fn schema() -> Value {
         "transport":"https_only","credential_authority_host":"bhpan.buaa.edu.cn",
         "blocked_capabilities":["oauth_authorization","token_exchange","directory_listing_request",
             "download_upload_transfer","mutation_commit","write_postconditions"],
-        "oauth_authorization":{"status":"admitted","reason":"private_random_single_consumption_state_sealed_in_memory_sink",
+        "oauth_authorization":{"status":"blocked","reason":"deployment_state_handoff_unconfirmed",
+            "observed_browser_entry_path":"/anyshare/oauth2/login","callback_path":"/anyshare/oauth2/login/callback",
             "state_storage":"persisted_until_consumed","binding":"hmac_sha256_over_host_csrf_challenge_nonce",
             "single_consumption":true,"historical_fixed_state":"refused"},
         "token_exchange":{"status":"blocked","network_performed":false,
@@ -1950,12 +2185,15 @@ pub fn schema() -> Value {
             "token_storage":"memory_only","automatic_refresh":false},
         "writes":{"status":"blocked","reason":"write_idempotency_and_postcondition_contract_not_admitted",
             "commit_supported":false,"preview_immutable":true,"confirmation_is_never_a_commit":true,
+            "offline_admission":{"operations":["preview","commit"],"source":"operator_supplied",
+                "single_consumption":true,"mutation_performed":false},
             "intent_required":["operation","target_path","parent_docid","expected_name"],
             "reference_operations_require":["source_docid","source_rev"],
             "upload_requires":["byte_length","local_sha256"],
             "destructive_operations":["move","copy","rename","delete_file","delete_directory"],
             "postconditions":[]},
         "pagination":{"origin":"client_snapshot","network_performed":false,
+            "audit_pages":{"origin":"operator_supplied","complete_means":"retained_cursor_chain_reached_declared_terminal"},
             "snapshot_max_entries":MAX_SNAPSHOT_ENTRIES,"limit":{"minimum":1,"maximum":1000},
             "cursor":{"encoding":"base64_standard","max_length":MAX_CURSOR_LEN,"version":CURSOR_VERSION,
                 "binding_sha256_over":["root","by","sort","recursive","snapshot_entries","entries"]},
@@ -1991,7 +2229,7 @@ pub fn schema() -> Value {
                 "properties":{"status":{"const":"degraded"},"completed_entries":{"type":"array","items":entry},
                     "directories_read":integer,"pending_directories":integer,"complete":{"const":false},
                     "stop_reason":{"enum":["remote_read_degraded","unrecognized_dir_list"]},"response":{}}}]},
-        "preview_output":{"type":"object","additionalProperties":false,"required":["status","preview"],
+        "preview_output":{"oneOf":[{"type":"object","additionalProperties":false,"required":["status","preview"],
             "properties":{"status":{"const":"structured"},"preview":{"type":"object","additionalProperties":false,
                 "required":["intent","confirmation","confirmation_binds","preview_immutable","commit_supported","postconditions","blocked_reason"],
                 "properties":{"intent":intent,"confirmation":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -1999,8 +2237,20 @@ pub fn schema() -> Value {
                     "preview_immutable":{"const":true},"commit_supported":{"const":false},
                     "postconditions":{"type":"array","maxItems":0},
                     "blocked_reason":{"const":"write_idempotency_and_postcondition_contract_not_admitted"}}}}},
-        "blocked_output":{"type":"object","additionalProperties":false,"required":["status","reason"],
-            "properties":{"status":{"const":"blocked"},"reason":{"type":"string","minLength":1}}}})
+            {"type":"object","additionalProperties":false,"required":["status","preview","network_performed"],
+                "properties":{"status":{"const":"structured"},"network_performed":{"const":false},
+                    "preview":{"type":"object","additionalProperties":false,
+                        "required":["confirmation","preview_immutable","evidence_source","commit_scope"],
+                        "properties":{"confirmation":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                            "preview_immutable":{"const":true},"evidence_source":{"const":"operator_supplied"},
+                            "commit_scope":{"const":"offline_admission_only"}}}}}]},
+        "blocked_output":{"oneOf":[{"type":"object","additionalProperties":false,"required":["status","reason"],
+            "properties":{"status":{"const":"blocked"},"reason":{"type":"string","minLength":1}}},
+            {"type":"object","additionalProperties":false,
+                "required":["status","reason","network_performed","armed","observed_browser_entry_path"],
+                "properties":{"status":{"const":"blocked"},"reason":{"const":"deployment_state_handoff_unconfirmed"},
+                    "network_performed":{"const":false},"armed":{"const":false},
+                    "observed_browser_entry_path":{"const":"/anyshare/oauth2/login"}}}]}})
 }
 
 // Fixed synthetic response scenarios exercise the same admission and projection
@@ -2217,7 +2467,7 @@ mod tests {
         assert_eq!(verify["verified"], true);
         // Every accepted operation appears in the published input union.
         let branches = schema()["input"]["oneOf"].as_array().unwrap().clone();
-        assert_eq!(branches.len(), 9);
+        assert_eq!(branches.len(), 11);
         for operation in [
             "auth_url",
             "consume",
@@ -2228,6 +2478,8 @@ mod tests {
             "page",
             "integrity",
             "preview",
+            "commit",
+            "audit_pages",
         ] {
             assert!(
                 branches
@@ -2838,7 +3090,7 @@ mod tests {
             schema()["token_exchange"]["secret_material_in_output"],
             false
         );
-        assert_eq!(schema()["oauth_authorization"]["status"], "admitted");
+        assert_eq!(schema()["oauth_authorization"]["status"], "blocked");
         assert_eq!(schema()["oauth_authorization"]["single_consumption"], true);
     }
 
@@ -2881,32 +3133,182 @@ mod tests {
             Guard { home, previous, lock }
         }
         #[test]
+        fn unresolved_handoff_does_not_arm() {
+            let _guard = fresh_home();
+            let challenge = STANDARD.encode(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#);
+            let out = run(&json!({"operation":"auth_url","host":AUTHORITY_HOST,"raw_base64":challenge}).to_string(), false).unwrap();
+            assert_eq!(out["reason"], "deployment_state_handoff_unconfirmed");
+            assert_eq!(out["observed_browser_entry_path"], "/anyshare/oauth2/login");
+            assert!(out.get("authorization_url").is_none());
+            assert!(!state_file_path().unwrap().exists());
+            assert!(!out.to_string().contains("synthetic"));
+        }
+        fn arm_fixture() -> Result<String, Error> {
+            let challenge = LoginChallenge::parse(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#).unwrap();
+            arm_authorization(AUTHORITY_HOST, &challenge)
+        }
+        #[test]
+        fn receipt_schemas_cover_observed_and_legacy_output() {
+            // Check the strict envelope and changed preview properties of each
+            // receipt. The legacy intent schema is shared with preview input.
+            fn envelope_matches(receipt: &Value, schema: &Value) -> bool {
+                let (Some(fields), Some(required)) = (receipt.as_object(), schema["required"].as_array()) else {
+                    return false;
+                };
+                schema["type"] == "object" && schema["additionalProperties"] == false
+                    && required.iter().all(|key| fields.contains_key(key.as_str().unwrap()))
+                    && fields.iter().all(|(key, value)| {
+                        let Some(property) = schema["properties"].get(key) else { return false; };
+                        if let Some(expected) = property.get("const") {
+                            return value == expected;
+                        }
+                        match key.as_str() {
+                            "preview" => envelope_matches(value, property),
+                            "confirmation" => property["pattern"] == "^[0-9a-f]{64}$"
+                                && value.as_str().is_some_and(sha256_string),
+                            "reason" => property["minLength"] == 1
+                                && value.as_str().is_some_and(|reason| !reason.is_empty()),
+                            _ => property["type"] == "array" && value.is_array()
+                                || property["type"] == "object" && value.is_object(),
+                        }
+                    })
+            }
+            let mut preview = json!({"operation":"preview","intent":{"operation":"create_directory",
+                "target_path":"/dest/name","parent_docid":"parent","expected_name":"name",
+                "ondup":1,"overwrites":false}});
+            let legacy = run(&preview.to_string(), false).unwrap();
+            preview["observation"] = json!({"parent_rev":"r1","source":null,"target":null});
+            let observed = run(&preview.to_string(), false).unwrap();
+            let refused = run(&json!({"operation":"auth_url","host":AUTHORITY_HOST,
+                "raw_base64":STANDARD.encode(b"fixture")}).to_string(), false).unwrap();
+            let generic = run(r#"{"operation":"auth_url","host":"bhpan.buaa.edu.cn"}"#, false).unwrap();
+            let contracts = schema();
+            for (name, receipt) in [("preview_output", legacy), ("preview_output", observed),
+                ("blocked_output", refused), ("blocked_output", generic)] {
+                let alternatives = contracts[name]["oneOf"].as_array().unwrap();
+                assert_eq!(alternatives.iter().filter(|schema| envelope_matches(&receipt, schema)).count(), 1, "{name}");
+            }
+        }
+        #[test]
+        fn concurrent_consumers_seal_only_one_code() {
+            let _guard = fresh_home();
+            let binding = arm_fixture().unwrap();
+            let location = format!("https://{AUTHORITY_HOST}/anyshare/oauth2/login/callback?state={binding}&code=fixture-code");
+            let request = json!({"operation":"consume","location":location}).to_string();
+            let file = std::fs::File::open(state_file_path().unwrap()).unwrap();
+            fs2::FileExt::lock_exclusive(&file).unwrap();
+            let ready = std::sync::Barrier::new(3);
+            let (send, receive) = std::sync::mpsc::channel();
+            let (early, receipts) = std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    let send = send.clone();
+                    let request = &request;
+                    let ready = &ready;
+                    scope.spawn(move || {
+                        ready.wait();
+                        send.send(run(request, false).unwrap()).unwrap();
+                    });
+                }
+                drop(send);
+                ready.wait();
+                let early = receive.recv_timeout(std::time::Duration::from_millis(250)).ok();
+                drop(file);
+                let receipts = early.iter().cloned().chain(receive).collect::<Vec<_>>();
+                (early.is_some(), receipts)
+            });
+            assert!(!early, "a consumer returned while the state file was locked");
+            assert_eq!(receipts.iter().filter(|out| out["sink"]["code_sealed"] == true).count(), 1);
+            assert_eq!(receipts.iter().filter(|out| out["reason"] == "oauth_state_already_consumed").count(), 1);
+        }
+        #[test]
+        fn occupied_destination_requires_overwrite() {
+            let _guard = fresh_home();
+            let version = |docid: &str| json!({"docid":docid,"rev":"r1","sha256":"a".repeat(64)});
+            let observation = json!({"parent_rev":"parent-r1","source":version("source"),"target":version("existing")});
+            for operation in ["move", "copy"] {
+                let intent = json!({"operation":operation,"source_docid":"source","source_rev":"r1",
+                    "target_path":"/dest/name","parent_docid":"parent","expected_name":"name",
+                    "ondup":1,"overwrites":false});
+                let mut input = json!({"operation":"preview","intent":intent,"observation":observation});
+                assert_eq!(run(&input.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+                input["intent"]["ondup"] = json!(3);
+                input["intent"]["overwrites"] = json!(true);
+                assert_eq!(run(&input.to_string(), false).unwrap()["status"], "structured");
+            }
+        }
+        #[test]
+        fn observed_commit_refuses_drift_and_replay() {
+            let _guard = fresh_home();
+            let intent = json!({"operation":"move","source_docid":"source","source_rev":"source-r1",
+                "target_path":"/dest/name","parent_docid":"parent","expected_name":"name",
+                "ondup":1,"overwrites":false});
+            let version = |docid: &str| json!({"docid":docid,"rev":"source-r1","sha256":"a".repeat(64)});
+            let observation = json!({"parent_rev":"parent-r1","source":version("source"),"target":null});
+            let preview_input = json!({"operation":"preview","intent":intent,"observation":observation});
+            let preview = run(&preview_input.to_string(), false).unwrap();
+            let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
+            let commit = json!({"operation":"commit","intent":intent,"observation":observation,
+                "confirmation":confirmation,"explicit":true});
+            for (key, value) in [
+                ("source", json!({"docid":"source","rev":"source-r1","sha256":"b".repeat(64)})),
+                ("target", version("new-target")),
+                ("parent_rev", json!("parent-r2")),
+            ] {
+                let mut changed = commit.clone();
+                changed["observation"][key] = value;
+                let result = run(&changed.to_string(), false).unwrap();
+                assert_eq!(result["reason"], "mutation_preview_drift", "{key}");
+            }
+            let mut changed = commit.clone();
+            changed["intent"]["operation"] = json!("copy");
+            assert_eq!(run(&changed.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+            changed = commit.clone();
+            changed["observation"].as_object_mut().unwrap().remove("target");
+            assert_eq!(run(&changed.to_string(), false).unwrap()["reason"], "invalid_input_or_unknown_field");
+
+            let mut overwrite = preview_input.clone();
+            overwrite["intent"]["ondup"] = json!(3);
+            overwrite["intent"]["overwrites"] = json!(true);
+            overwrite["observation"]["target"] = version("current-target");
+            let preview = run(&overwrite.to_string(), false).unwrap();
+            overwrite["operation"] = json!("commit");
+            overwrite["explicit"] = json!(true);
+            overwrite["confirmation"] = preview["preview"]["confirmation"].clone();
+            overwrite["observation"]["target"]["sha256"] = json!("b".repeat(64));
+            assert_eq!(run(&overwrite.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+
+            let mut private = commit.clone();
+            private["confirmation"] = json!("synthetic-private-marker");
+            let result = run(&private.to_string(), false).unwrap();
+            assert_eq!(result["reason"], "explicit_confirmation_required");
+            assert!(!result.to_string().contains("synthetic-private-marker"));
+            assert_eq!(run(&commit.to_string(), true).unwrap()["reason"], "remote_mutation_contract_unconfirmed");
+            let commit = commit.to_string();
+            let receipts = std::thread::scope(|scope| {
+                let first = scope.spawn(|| run(&commit, false).unwrap());
+                let second = scope.spawn(|| run(&commit, false).unwrap());
+                [first.join().unwrap(), second.join().unwrap()]
+            });
+            assert_eq!(receipts.iter().filter(|item| item["admission"] == "recorded").count(), 1);
+            assert_eq!(receipts.iter().filter(|item| item["reason"] == "mutation_preview_already_consumed").count(), 1);
+            let recorded = receipts.iter().find(|item| item["admission"] == "recorded").unwrap();
+            assert_eq!(recorded["mutation_performed"], false);
+            assert_eq!(recorded["remote_postcondition"], "unknown");
+            assert!(!recorded.to_string().contains(confirmation));
+            assert_eq!(run(&commit, false).unwrap()["reason"], "mutation_preview_already_consumed");
+        }
+        #[test]
         fn private_state_and_sealed_sink() {
             let _guard = fresh_home();
             let path = state_file_path().unwrap();
             assert!(!path.exists());
-            let armed = run(
-                &json!({"operation":"auth_url","host":"bhpan.buaa.edu.cn","raw_base64":STANDARD.encode(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#)}).to_string(),
-                false,
-            )
-            .unwrap();
-            assert_eq!(armed["status"], "structured");
-            assert_eq!(armed["armed"], true);
-            assert_eq!(armed["network_performed"], false);
-            let state = armed["authorization_url"].as_str().unwrap();
-            assert!(state.starts_with("https://bhpan.buaa.edu.cn/login/oauth?state="));
-            let binding = state.rsplit_once('=').unwrap().1;
+            let binding = arm_fixture().unwrap();
             assert_eq!(binding.len(), 64);
             assert!(path.exists());
             // A second arm with a fresh nonce is refused while one is pending.
-            let again = run(
-                &json!({"operation":"auth_url","host":"bhpan.buaa.edu.cn","raw_base64":STANDARD.encode(br#"{"challenge":"other","csrftoken":"other"}"#)}).to_string(),
-                false,
-            )
-            .unwrap();
-            assert_eq!(again["reason"], "oauth_state_already_armed");
+            assert!(matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed"));
             // The armed binding admits the callback exactly once.
-            let location = format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={}&code=fixture-code", binding);
+            let location = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&scope=fixture&code=fixture-code");
             let out = run(&json!({"operation":"consume","location":location}).to_string(), true).unwrap();
             assert_eq!(out["status"], "structured");
             assert_eq!(out["network_performed"], false);
@@ -2914,56 +3316,80 @@ mod tests {
             assert_eq!(out["sink"]["code_sha256"], digest(b"fixture-code"));
             assert_eq!(out["sink"]["code_echoed"], false);
             assert!(!out.to_string().contains("fixture-code"));
+            assert!(std::fs::read(&path).unwrap().is_empty());
             // A second consume is refused: the binding was consumed.
             let replay = run(&json!({"operation":"consume","location":location}).to_string(), true).unwrap();
             assert_eq!(replay["reason"], "oauth_state_already_consumed");
             // A foreign binding is refused and leaves the armed state intact.
-            let arm = run(
-                &json!({"operation":"auth_url","host":"bhpan.buaa.edu.cn","raw_base64":STANDARD.encode(br#"{"challenge":"second","csrftoken":"second"}"#)}).to_string(),
-                false,
-            )
-            .unwrap();
-            assert_eq!(arm["status"], "structured");
-            let second = arm["authorization_url"].as_str().unwrap().rsplit_once('=').unwrap().1;
-            let foreign = format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={}&code=f2", binding);
+            let second = arm_fixture().unwrap();
+            let foreign = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&code=f2");
             let rejected = run(&json!({"operation":"consume","location":foreign}).to_string(), true).unwrap();
             assert_eq!(rejected["reason"], "oauth_state_binding_mismatch");
             assert!(path.exists());
-            let admitted = format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={}&code=admitted", second);
+            let admitted = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={second}&code=admitted");
             let ok = run(&json!({"operation":"consume","location":admitted}).to_string(), true).unwrap();
             assert_eq!(ok["status"], "structured");
-        // A consumed binding leaves an empty state file: re-arming is now
-        // permitted because the pending binding was fully consumed.
-        let rearm = run(
-            &json!({"operation":"auth_url","host":"bhpan.buaa.edu.cn","raw_base64":STANDARD.encode(br#"{"challenge":"rearmed","csrftoken":"rearmed"}"#)}).to_string(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(rearm["status"], "structured");
-        let rearmed = rearm["authorization_url"].as_str().unwrap().rsplit_once('=').unwrap().1;
-        let out = run(
-            &json!({"operation":"consume","location":format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={rearmed}&code=reconsume")}).to_string(),
-            true,
-        )
-        .unwrap();
-        assert_eq!(out["status"], "structured");
+            // Once consumed, the binding can be armed and consumed again.
+            let rearmed = arm_fixture().unwrap();
+            let out = run(
+                &json!({"operation":"consume","location":format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={rearmed}&code=reconsume")}).to_string(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(out["status"], "structured");
         }
+        #[test]
+        fn consume_sync_failure_reports_uncertain_after_locked_truncation() {
+            let _guard = fresh_home();
+            let path = state_file_path().unwrap();
+            let binding = arm_fixture().unwrap();
+            let location = format!(
+                "https://{AUTHORITY_HOST}/anyshare/oauth2/login/callback?state={binding}&code=fixture-code"
+            );
+            let error = consume_with_sync(&location, |file| {
+                assert_eq!(file.metadata().unwrap().len(), 0);
+                let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+                let lock_error = fs2::FileExt::try_lock_exclusive(&contender).unwrap_err();
+                assert_eq!(lock_error.kind(), std::io::ErrorKind::WouldBlock);
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })
+            .err()
+            .expect("a sync failure must withhold the sink");
+            assert_eq!(error.code, "oauth_state_consumption_uncertain");
+            assert!(std::fs::read(&path).unwrap().is_empty());
+            assert!(matches!(consume(&location), Err(error) if error.code == "oauth_state_already_consumed"));
+        }
+
+        #[test]
+        fn arm_sync_failure_reports_uncertain_after_locked_write() {
+            let _guard = fresh_home();
+            let path = state_file_path().unwrap();
+            let challenge = LoginChallenge::parse(
+                br#"{"challenge":"synthetic","csrftoken":"example"}"#,
+            )
+            .unwrap();
+            let error = arm_authorization_with_sync(AUTHORITY_HOST, &challenge, |file| {
+                assert!(file.metadata().unwrap().len() > 0);
+                let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+                let lock_error = fs2::FileExt::try_lock_exclusive(&contender).unwrap_err();
+                assert_eq!(lock_error.kind(), std::io::ErrorKind::WouldBlock);
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })
+            .unwrap_err();
+            assert_eq!(error.code, "oauth_state_arm_uncertain");
+            assert!(matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed"));
+        }
+
         #[test]
         fn callback_admission_and_private_echo() {
             let _guard = fresh_home();
-            let _ = run(
-                &json!({"operation":"auth_url","host":"bhpan.buaa.edu.cn","raw_base64":STANDARD.encode(br#"{"challenge":"c","csrftoken":"s"}"#)}).to_string(),
-                false,
-            )
-            .unwrap();
-            let state = state_file_path().unwrap();
-            let stored = std::fs::read_to_string(&state).unwrap();
-            let binding = stored.split('\0').nth(1).unwrap();
-            let base_location = format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={}", binding);
+            let binding = arm_fixture().unwrap();
+            let base_location = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}");
             for (suffix, reason) in [
                 ("", "oauth_callback_field_missing"),
                 ("&code=", "oauth_callback_field_missing"),
                 ("&code=f1&code=f2", "oauth_callback_code_duplicate"),
+                ("&code=f1&scope=s1&scope=s2", "oauth_callback_field_unexpected"),
                 ("&code=f1&extra=1", "oauth_callback_field_unexpected"),
                 ("#fragment", "oauth_callback_fragment_unsupported"),
             ] {
@@ -2974,8 +3400,11 @@ mod tests {
                 .unwrap();
                 assert_eq!(out["reason"], reason, "{suffix}");
             }
+            let entry = base_location.replace("/login/callback?", "/login?");
+            let out = run(&json!({"operation":"consume","location": format!("{entry}&code=f1")}).to_string(), false).unwrap();
+            assert_eq!(out["reason"], "oauth_callback_path_unsupported");
             let out = run(
-                &json!({"operation":"consume","location":"https://evil.example/login/oauth?state=1&code=2"}).to_string(),
+                &json!({"operation":"consume","location":"https://evil.example/anyshare/oauth2/login/callback?state=1&code=2"}).to_string(),
                 false,
             )
             .unwrap();
@@ -2988,12 +3417,32 @@ mod tests {
             assert_eq!(out["reason"], "oauth_callback_location_invalid");
             let long_code = "x".repeat(2049);
             let out = run(
-                &json!({"operation":"consume","location":format!("https://bhpan.buaa.edu.cn:443/login/oauth?state={binding}&code={long_code}")}).to_string(),
+                &json!({"operation":"consume","location":format!("{base_location}&code={long_code}")}).to_string(),
                 false,
             )
             .unwrap();
             assert_eq!(out["reason"], "oauth_callback_code_too_long");
         }
+    }
+    #[test]
+    fn retained_cursor_chain_requires_explicit_terminal() {
+        let cursor = "synthetic-private-cursor";
+        let first = json!({"next_cursor":cursor,"complete":false,"docids":["a"]});
+        let terminal = json!({"cursor":cursor,"complete":true,"docids":["b"]});
+        let audit = |pages| run(&json!({"operation":"audit_pages","pages":pages}).to_string(), false).unwrap();
+        let missing = audit(json!([first]));
+        assert_eq!(missing["complete"], false);
+        assert_eq!(missing["entries_admitted"], 1);
+        assert_eq!(missing["fallback_reason"], "continuation_page_missing");
+        assert!(!missing.to_string().contains(cursor));
+        let repeated = audit(json!([first,{"cursor":cursor,"next_cursor":cursor,"complete":false,"docids":["b"]}]));
+        assert_eq!(repeated["fallback_reason"], "continuation_cursor_repeated");
+        assert_eq!(repeated["complete"], false);
+        let complete = audit(json!([first,terminal]));
+        assert_eq!(complete["complete"], true);
+        assert_eq!(complete["entries_admitted"], 2);
+        assert!(!complete.to_string().contains(cursor));
+        assert_eq!(audit(json!([first,terminal,terminal]))["fallback_reason"], "page_after_terminal");
     }
     #[test]
     fn local_integrity() {

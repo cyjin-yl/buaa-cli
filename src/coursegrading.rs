@@ -398,19 +398,24 @@ pub struct SubmissionPreview {
     // A local preview never establishes a submission verdict; the field exists so
     // the receipt states that explicitly and a forged value cannot pass admission.
     pub accepted_postcondition_known: bool,
+    #[serde(deserialize_with = "object")]
     pub evidence_basis: EvidenceBasis,
+}
+
+impl SubmissionPreview {
+    fn target(&self) -> AssignmentIdentity<&str> {
+        AssignmentIdentity {
+            course_id: &self.course_id,
+            assignment_id: &self.assignment_id,
+            problem_id: &self.problem_id,
+        }
+    }
 }
 fn validate_preview(p: &SubmissionPreview) -> Result<(), Error> {
     if p.intent != "submit_coursegrading_file"
-        || !id(&p.course_id)
-        || !id(&p.assignment_id)
-        || !id(&p.problem_id)
+        || !p.target().is_valid()
         || p.byte_count > 16 * 1024 * 1024
-        || p.sha256.len() != 64
-        || !p
-            .sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !sha256_hex(&p.sha256)
         || p.accepted_postcondition_known
         || !p
             .evidence_basis
@@ -419,6 +424,13 @@ fn validate_preview(p: &SubmissionPreview) -> Result<(), Error> {
         return Err(invalid());
     }
     Ok(())
+}
+
+fn sha256_hex(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 // Match replay's local-file policy: descriptor-relative traversal without
 // symlinks, caller-owned final parent and file, neither group/world writable.
@@ -457,7 +469,12 @@ pub fn preview(
     problem: &str,
     file: &Path,
 ) -> Result<SubmissionPreview, Error> {
-    if !id(course) || !id(assignment) || !id(problem) {
+    let target = AssignmentIdentity {
+        course_id: course,
+        assignment_id: assignment,
+        problem_id: problem,
+    };
+    if !target.is_valid() {
         return Err(invalid());
     }
     let mut f = open_source(file)?;
@@ -471,9 +488,9 @@ pub fn preview(
     }
     Ok(SubmissionPreview {
         intent: "submit_coursegrading_file".into(),
-        course_id: course.into(),
-        assignment_id: assignment.into(),
-        problem_id: problem.into(),
+        course_id: target.course_id.into(),
+        assignment_id: target.assignment_id.into(),
+        problem_id: target.problem_id.into(),
         local_file: file.to_str().ok_or_else(invalid)?.into(),
         byte_count: bytes.len() as u64,
         sha256: hash(&bytes),
@@ -518,11 +535,7 @@ pub fn admit_submission(
     previous: &BTreeSet<String>,
     reconfirm: bool,
 ) -> Result<String, Error> {
-    validate_preview(p)?;
-    let key = hash(
-        &serde_json::to_vec(&(&p.course_id, &p.assignment_id, &p.problem_id, &p.sha256))
-            .map_err(|_| invalid())?,
-    );
+    let key = submission_key(p)?;
     if previous.contains(&key) && !reconfirm {
         return Err(Error::new(
             "duplicate_submission",
@@ -532,52 +545,115 @@ pub fn admit_submission(
     Ok(key)
 }
 
-/// Caller-owned stdin for a confirmed submission. Every member is a plain
-/// identifier, digest or ledger entry: no password, cookie or session
-/// material enters this document. The ledger is the caller's own durable idempotency
-/// record, keyed by the same id+digest derivation `admit_submission` uses.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SubmitRequest {
-    pub course_id: String,
-    pub assignment_id: String,
-    pub problem_id: String,
-    pub local_file: String,
-    pub confirmed_sha256: String,
-    #[serde(default)]
-    pub reconfirm: bool,
-    #[serde(default)]
-    pub previous_ledger: Vec<String>,
+fn submission_key(p: &SubmissionPreview) -> Result<String, Error> {
+    validate_preview(p)?;
+    Ok(hash(
+        &serde_json::to_vec(&(&p.course_id, &p.assignment_id, &p.problem_id, &p.sha256))
+            .map_err(|_| invalid())?,
+    ))
 }
 
-/// The confirmed, idempotent, offline submission contract. It re-reads the on-disk
-/// source and confirms the immutable preview digest still holds, builds the
-/// confirmed multipart payload from that same byte stream, and admits it through
-/// the caller-owned idempotency ledger. No remote request is sent and no
-/// submission verdict is produced: `submission_success` stays null and the
-/// verdict stays unknown, so a local admission is never a remote acceptance. A
-/// digest drift between the confirmed preview and the disk is refused before any
-/// multipart part is built.
-pub fn submit_confirmed(req: &SubmitRequest) -> Result<Value, Error> {
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentIdentity<T = String> {
+    pub course_id: T,
+    pub assignment_id: T,
+    pub problem_id: T,
+}
+
+impl AssignmentIdentity<&str> {
+    fn is_valid(&self) -> bool {
+        id(self.course_id) && id(self.assignment_id) && id(self.problem_id)
+    }
+}
+
+impl AssignmentIdentity {
+    fn as_ref(&self) -> AssignmentIdentity<&str> {
+        AssignmentIdentity {
+            course_id: &self.course_id,
+            assignment_id: &self.assignment_id,
+            problem_id: &self.problem_id,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitRequest {
+    #[serde(deserialize_with = "object")]
+    preview: SubmissionPreview,
+    #[serde(deserialize_with = "object")]
+    target: AssignmentIdentity,
+    #[serde(default)]
+    previous_ledger: Vec<String>,
+    #[serde(default)]
+    reconfirm: bool,
+}
+
+fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct MapOnly<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapOnly<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, access: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(access))
+        }
+    }
+
+    deserializer.deserialize_map(MapOnly(std::marker::PhantomData))
+}
+
+/// Compare the retained preview to the independently confirmed destination before
+/// opening the source. Compare the complete newly observed receipt before admission.
+pub fn submit_confirmed(input: &str) -> Result<Value, Error> {
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let request: SubmitRequest = object(&mut deserializer).map_err(|_| invalid())?;
+    deserializer.end().map_err(|_| invalid())?;
+    let p = request.preview;
+    validate_preview(&p)?;
+    if request.previous_ledger.iter().any(|key| !sha256_hex(key)) {
+        return Err(invalid());
+    }
+    if p.target() != request.target.as_ref() {
+        return Err(Error::new(
+            "identity_mismatch",
+            "destination differs from the confirmed preview",
+        ));
+    }
     let preview = preview(
-        &req.course_id,
-        &req.assignment_id,
-        &req.problem_id,
-        Path::new(&req.local_file),
+        &p.course_id,
+        &p.assignment_id,
+        &p.problem_id,
+        Path::new(&p.local_file),
     )?;
-    if preview.sha256 != req.confirmed_sha256 {
+    if preview.sha256 != p.sha256 {
         return Err(Error::new(
             "digest_mismatch",
             "the on-disk source no longer matches the confirmed preview digest",
         ));
     }
-    let ledger: BTreeSet<String> = req.previous_ledger.iter().cloned().collect();
-    let key = admit_submission(&preview, &ledger, req.reconfirm)?;
+    if p != preview {
+        return Err(Error::new(
+            "preview_mismatch",
+            "the current source differs from the confirmed preview",
+        ));
+    }
+    let ledger: BTreeSet<String> = request.previous_ledger.into_iter().collect();
+    let key = admit_submission(&preview, &ledger, request.reconfirm)?;
     // Re-read through open_source so the confirmed multipart part is built from a
     // freshly validated descriptor, not the preview's already-consumed read. A
     // second read catching an in-place mutation is the safety property the
     // single preview read alone cannot state.
-    let mut file = open_source(Path::new(&req.local_file))?;
+    let mut file = open_source(Path::new(&p.local_file))?;
     let mut bytes = Vec::new();
     file.by_ref()
         .take(16 * 1024 * 1024 + 1)
@@ -589,11 +665,11 @@ pub fn submit_confirmed(req: &SubmitRequest) -> Result<Value, Error> {
             "the on-disk source no longer matches the confirmed preview digest",
         ));
     }
-    let (content_type, body) = multipart_part(&preview, bytes, &req.confirmed_sha256)?;
+    let (content_type, body) = multipart_part(&preview, bytes, &p.sha256)?;
     Ok(json!({
         "result": "submission_admitted",
         "idempotency_key": key,
-        "reconfirmed": req.reconfirm,
+        "reconfirmed": request.reconfirm,
         "course_id": preview.course_id,
         "assignment_id": preview.assignment_id,
         "problem_id": preview.problem_id,
@@ -605,11 +681,74 @@ pub fn submit_confirmed(req: &SubmitRequest) -> Result<Value, Error> {
             "body_base64": STANDARD.encode(body)
         },
         "remote_request": false,
+        "submission_postcondition": classify_postcondition(&preview, PostconditionEvidence::NoRequestSent),
         "submission_success": null,
         "submission_verdict_known": false,
         "accepted_postcondition_known": false,
         "evidence_basis": EvidenceBasis::canonical(SUBMIT_OBSERVATION, 0).to_json()
     }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmissionPostcondition {
+    Unknown,
+    NotSubmitted,
+    SubmittedUnconfirmed,
+    Accepted,
+    Rejected,
+}
+
+/// Evidence for the current attempt, supplied by trusted Rust code. There is
+/// no deserializer or CLI input for this type. Raw response bodies, judge
+/// status and HTTP status alone cannot produce an authoritative observation.
+pub enum PostconditionEvidence<'a> {
+    Unobserved,
+    NoRequestSent,
+    RequestSentAwaitingVerdict,
+    Authoritative {
+        attempt_id: &'a str,
+        verdicts: &'a [AuthoritativeVerdict<'a>],
+    },
+}
+
+/// A future authenticated adapter must establish source authority and bind the
+/// actual attempt before constructing this observation. The ledger key alone
+/// cannot prove attempt freshness when a duplicate was explicitly reconfirmed.
+pub struct AuthoritativeVerdict<'a> {
+    pub target: AssignmentIdentity<&'a str>,
+    pub idempotency_key: &'a str,
+    pub attempt_id: &'a str,
+    pub verdict: SubmissionVerdict,
+}
+
+#[derive(Clone, Copy)]
+pub enum SubmissionVerdict {
+    Accepted,
+    Rejected,
+}
+
+pub fn classify_postcondition(
+    preview: &SubmissionPreview,
+    evidence: PostconditionEvidence<'_>,
+) -> SubmissionPostcondition {
+    use SubmissionPostcondition::*;
+    match evidence {
+        PostconditionEvidence::NoRequestSent => NotSubmitted,
+        PostconditionEvidence::RequestSentAwaitingVerdict => SubmittedUnconfirmed,
+        PostconditionEvidence::Authoritative { attempt_id, verdicts: [verdict] }
+            if !attempt_id.is_empty()
+                && verdict.attempt_id == attempt_id
+                && verdict.target == preview.target()
+                && submission_key(preview).is_ok_and(|key| key == verdict.idempotency_key) =>
+        {
+            match verdict.verdict {
+                SubmissionVerdict::Accepted => Accepted,
+                SubmissionVerdict::Rejected => Rejected,
+            }
+        }
+        PostconditionEvidence::Unobserved | PostconditionEvidence::Authoritative { .. } => Unknown,
+    }
 }
 /// Offline parsing only. HTTP 200 is never considered submission success.
 /// The judge `ret` code is classified on its own axis: it is an upstream status
@@ -618,6 +757,12 @@ pub fn submit_confirmed(req: &SubmitRequest) -> Result<Value, Error> {
 /// verdict. A judgement or queue error therefore never reads as a failed
 /// submission, and a reported finish never reads as an accepted one.
 pub fn parse_status(bytes: &[u8], ct: Option<&str>) -> Value {
+    let mut result = parse_judging_status(bytes, ct);
+    result["submission_postcondition"] = json!(SubmissionPostcondition::Unknown);
+    result
+}
+
+fn parse_judging_status(bytes: &[u8], ct: Option<&str>) -> Value {
     let basis = EvidenceBasis::canonical(STATUS_OBSERVATION, 0).to_json();
     let assessment = assess_challenge_body(bytes, ct, true);
     if !matches!(&assessment, ChallengeAssessment::Clear) {
@@ -642,20 +787,60 @@ pub fn parse_status(bytes: &[u8], ct: Option<&str>) -> Value {
     }
 }
 pub fn schema() -> Value {
+    let mut schema = base_schema();
+    let ids = &schema["preview"]["properties"];
+    schema["submit_request"] = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["preview", "target"],
+        "properties": {
+            "preview": schema["preview"],
+            "target": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["course_id", "assignment_id", "problem_id"],
+                "properties": {
+                    "course_id": ids["course_id"],
+                    "assignment_id": ids["assignment_id"],
+                    "problem_id": ids["problem_id"]
+                }
+            },
+            "previous_ledger": {"type": "array", "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+            "reconfirm": {"type": "boolean", "default": false}
+        }
+    });
+    for alternative in schema["output"]["oneOf"].as_array_mut().unwrap() {
+        let state = match alternative["properties"]["result"]["const"].as_str() {
+            Some("submission_admitted") => SubmissionPostcondition::NotSubmitted,
+            Some("judging_status" | "fallback") => SubmissionPostcondition::Unknown,
+            _ => continue,
+        };
+        alternative["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("submission_postcondition"));
+        alternative["properties"]["submission_postcondition"] = json!({"const": state});
+    }
+    schema
+}
+
+fn base_schema() -> Value {
     // What each invocation establishes. The four refusal fields are constants so a
     // receipt cannot claim transport equivalence, authentication, submission or an
     // accepted postcondition that this module never obtains.
     let basis = json!({"type":"object","additionalProperties":false,"description":"Assertion of what this invocation establishes, distinct from `evidence` (a possibly withheld raw receipt).","required":["observation","requests_performed","source_reference","transport_equivalence","authentication","submission","accepted_postcondition"],"properties":{"observation":{"type":"string","minLength":1},"requests_performed":{"type":"integer","minimum":0,"maximum":1},"source_reference":{"const":SOURCE_REFERENCE},"transport_equivalence":{"const":"not_established"},"authentication":{"const":"refused"},"submission":{"const":"refused"},"accepted_postcondition":{"const":"not_established"}}});
     let judgement_error = json!({"type":"object","additionalProperties":false,"description":"Judge/queue classification on its own axis; never a submission verdict.","required":["classification","scope","submission_verdict_bound","reason"],"properties":{"classification":{"const":"not_established"},"scope":{"const":"judge_or_queue_only"},"submission_verdict_bound":{"const":false},"reason":{"const":JUDGE_CODE_REASON}}});
     let fallback_classification = json!({"type":"object","additionalProperties":false,"required":["classification","scope","submission_verdict_bound","reason"],"properties":{"classification":{"const":"not_established"},"scope":{"const":"judge_or_queue_only"},"submission_verdict_bound":{"const":false},"reason":{"const":FALLBACK_CODE_REASON}}});
-    let preview = json!({"type":"object","additionalProperties":false,"required":["intent","course_id","assignment_id","problem_id","local_file","byte_count","sha256","accepted_postcondition_known","evidence_basis"],"properties":{"intent":{"const":"submit_coursegrading_file"},"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"local_file":{"type":"string"},"byte_count":{"type":"integer","minimum":0,"maximum":16777216},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}});
+    let mut preview = json!({"type":"object","additionalProperties":false,"required":["intent","course_id","assignment_id","problem_id","local_file","byte_count","sha256","accepted_postcondition_known","evidence_basis"],"properties":{"intent":{"const":"submit_coursegrading_file"},"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"local_file":{"type":"string"},"byte_count":{"type":"integer","minimum":0,"maximum":16777216},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}});
+    let preview_basis = &mut preview["properties"]["evidence_basis"]["properties"];
+    preview_basis["observation"] = json!({"const": PREVIEW_OBSERVATION});
+    preview_basis["requests_performed"] = json!({"const": 0});
     // `preview` is the derived receipt the CLI prints, never the stdin it reads.
     // The preview command reads four members individually and ignores everything
     // else, so its request document deliberately carries no
     // additionalProperties:false; `status` stdin is a strict typed object.
     let preview_request = json!({"type":"object","description":"Operation stdin actually read by the CLI: course_id, assignment_id, problem_id and local_file are read individually. A missing or non-string member becomes an empty string and then fails identity/path validation; unknown members are ignored; a repeated member keeps its last value; no explicit object-root check is made, so an array root simply yields no values and is refused. intent, byte_count and sha256 are produced by the receipt and are not read here.","required":["course_id","assignment_id","problem_id","local_file"],"properties":{"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"local_file":{"type":"string","minLength":1,"description":"Caller-owned regular file, not a symlink, in a caller-owned non-group/world-writable directory."}}});
     let status_request = json!({"type":"object","additionalProperties":false,"description":"Operation stdin parsed as a strict typed object: a leading '{' is required, unknown or duplicate members and trailing documents are rejected with invalid_input (exit 2).","required":["body_base64"],"properties":{"body_base64":{"type":"string","description":"Standard base64 of the response body; decoded before offline parsing."},"content_type":{"type":["string","null"],"description":"Optional caller-declared media type used for body admission; echoed only when it normalizes to a known safe type."}}});
-    let submit_request = json!({"type":"object","additionalProperties":false,"description":"Operation stdin parsed as a strict typed object: a leading '{' is required, unknown or duplicate members and trailing documents are rejected with invalid_input (exit 2). course_id, assignment_id, problem_id and local_file are the immutable preview identity; confirmed_sha256 must equal the preview digest of the on-disk source or the read is refused; previous_ledger is the caller's durable idempotency record and reconfirm admits a duplicate.","required":["course_id","assignment_id","problem_id","local_file","confirmed_sha256"],"properties":{"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"local_file":{"type":"string"},"confirmed_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"reconfirm":{"type":"boolean"},"previous_ledger":{"type":"array","items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}});
     let operations = json!({
      "unsupported":{"stdin_request":"none","network_access":false,"outputs":["unsupported"]},
      "probe-https":{"stdin_request":"none","requires":["--online"],"network_access":"single HTTPS GET: https_only, redirects refused, retry disabled, no credentials and no cookie jar","outputs":["blocked","unsupported"]},
@@ -663,7 +848,7 @@ pub fn schema() -> Value {
      "status":{"stdin_request":"status_request","network_access":false,"outputs":["judging_status","fallback"]},
      "submit":{"stdin_request":"submit_request","network_access":false,"outputs":["submission_admitted"]}
     });
-    json!({"operations":operations,"preview":preview,"preview_request":preview_request,"status_request":status_request,"submit_request":submit_request,"output":{"oneOf":[preview,{"type":"object","required":["result","reason","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"enum":["unsupported","blocked"]},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","finished","judgement_error_classification","result_html","html_trust","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"judging_status"},"finished":{"type":"boolean","description":"Mirrors only ret == \"1\" under the unverified pinned shape; never an accepted-submission verdict."},"judgement_error_classification":judgement_error,"html_trust":{"const":"untrusted_data"},"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","evidence","judgement_error_classification","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"fallback"},"judgement_error_classification":fallback_classification,"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","idempotency_key","reconfirmed","course_id","assignment_id","problem_id","confirmed_sha256","byte_count","multipart","remote_request","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"submission_admitted"},"idempotency_key":{"type":"string","pattern":"^[a-f0-9]{64}$"},"reconfirmed":{"type":"boolean"},"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"confirmed_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"byte_count":{"type":"integer","minimum":0,"maximum":16777216},"multipart":{"type":"object","required":["content_type","body_bytes","body_base64"],"properties":{"content_type":{"type":"string","pattern":"^multipart/form-data; boundary=buaa-[a-f0-9]{64}$"},"body_bytes":{"type":"integer","minimum":0},"body_base64":{"type":"string","contentEncoding":"base64"}}},"remote_request":{"const":false},"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}}]},"authentication":"refused","submission":"refused","accepted_postcondition_known":false,"unknown":["HTTPS application equivalence","course enumeration","assignment HTML fields","judge/queue status code table","accepted-submission postcondition","operation stdin read semantics outside the admission contract"],"writes_enabled":false})
+    json!({"operations":operations,"preview":preview,"preview_request":preview_request,"status_request":status_request,"output":{"oneOf":[preview,{"type":"object","required":["result","reason","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"enum":["unsupported","blocked"]},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","finished","judgement_error_classification","result_html","html_trust","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"judging_status"},"finished":{"type":"boolean","description":"Mirrors only ret == \"1\" under the unverified pinned shape; never an accepted-submission verdict."},"judgement_error_classification":judgement_error,"html_trust":{"const":"untrusted_data"},"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","evidence","judgement_error_classification","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"fallback"},"judgement_error_classification":fallback_classification,"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}},{"type":"object","required":["result","idempotency_key","reconfirmed","course_id","assignment_id","problem_id","confirmed_sha256","byte_count","multipart","remote_request","submission_success","submission_verdict_known","accepted_postcondition_known","evidence_basis"],"properties":{"result":{"const":"submission_admitted"},"idempotency_key":{"type":"string","pattern":"^[a-f0-9]{64}$"},"reconfirmed":{"type":"boolean"},"course_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"assignment_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"problem_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"confirmed_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"byte_count":{"type":"integer","minimum":0,"maximum":16777216},"multipart":{"type":"object","required":["content_type","body_bytes","body_base64"],"properties":{"content_type":{"type":"string","pattern":"^multipart/form-data; boundary=buaa-[a-f0-9]{64}$"},"body_bytes":{"type":"integer","minimum":0},"body_base64":{"type":"string","contentEncoding":"base64"}}},"remote_request":{"const":false},"submission_success":{"type":"null"},"submission_verdict_known":{"const":false},"accepted_postcondition_known":{"const":false},"evidence_basis":basis}}]},"authentication":"refused","submission":"refused","accepted_postcondition_known":false,"unknown":["HTTPS application equivalence","course enumeration","assignment HTML fields","judge/queue status code table","accepted-submission postcondition","operation stdin read semantics outside the admission contract"],"writes_enabled":false})
 }
 #[cfg(test)]
 mod tests {
@@ -1161,19 +1346,16 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         (file, hash(b"abc"))
     }
+    fn submit_request(file: &Path) -> Value {
+        json!({
+            "preview": preview("c", "a", "p", file).unwrap(),
+            "target": {"course_id": "c", "assignment_id": "a", "problem_id": "p"}
+        })
+    }
     #[test]
     fn confirmed_submission_admits_an_immutably_matching_preview() {
         let (file, digest) = submit_source();
-        let req = SubmitRequest {
-            course_id: "c".into(),
-            assignment_id: "a".into(),
-            problem_id: "p".into(),
-            local_file: file.to_str().unwrap().into(),
-            confirmed_sha256: digest.clone(),
-            reconfirm: false,
-            previous_ledger: vec![],
-        };
-        let result = submit_confirmed(&req).unwrap();
+        let result = submit_confirmed(&submit_request(&file).to_string()).unwrap();
         assert_eq!(result["result"], "submission_admitted");
         assert_eq!(result["confirmed_sha256"], digest);
         assert_eq!(result["byte_count"], 3);
@@ -1207,39 +1389,23 @@ mod tests {
     #[test]
     fn confirmed_submission_refuses_a_digest_drift() {
         let (file, _digest) = submit_source();
-        let req = SubmitRequest {
-            course_id: "c".into(),
-            assignment_id: "a".into(),
-            problem_id: "p".into(),
-            local_file: file.to_str().unwrap().into(),
-            // The on-disk bytes hash to something else; the confirmed digest
-            // must equal the preview digest or the read is refused.
-            confirmed_sha256: format!("{:0>64}", 0),
-            reconfirm: false,
-            previous_ledger: vec![],
-        };
+        let req = submit_request(&file).to_string();
+        std::fs::write(&file, b"changed").unwrap();
         assert_eq!(submit_confirmed(&req).unwrap_err().code, "digest_mismatch");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
     #[test]
     fn confirmed_submission_duplicate_requires_reconfirmation() {
         let (file, digest) = submit_source();
-        let key = hash(&serde_json::to_vec(&("c", "a", "p", digest.clone())).unwrap());
-        let req = SubmitRequest {
-            course_id: "c".into(),
-            assignment_id: "a".into(),
-            problem_id: "p".into(),
-            local_file: file.to_str().unwrap().into(),
-            confirmed_sha256: digest,
-            reconfirm: false,
-            previous_ledger: vec![key.clone()],
-        };
+        let key = hash(&serde_json::to_vec(&("c", "a", "p", digest)).unwrap());
+        let mut req = submit_request(&file);
+        req["previous_ledger"] = json!([key]);
         assert_eq!(
-            submit_confirmed(&req).unwrap_err().code,
+            submit_confirmed(&req.to_string()).unwrap_err().code,
             "duplicate_submission"
         );
-        let req = SubmitRequest { reconfirm: true, ..req };
-        assert_eq!(submit_confirmed(&req).unwrap()["reconfirmed"], true);
+        req["reconfirm"] = json!(true);
+        assert_eq!(submit_confirmed(&req.to_string()).unwrap()["reconfirmed"], true);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
     #[test]
@@ -1260,7 +1426,7 @@ mod tests {
         assert_eq!(schema["submit_request"]["additionalProperties"], false);
         assert_eq!(
             schema["submit_request"]["required"],
-            json!(["course_id", "assignment_id", "problem_id", "local_file", "confirmed_sha256"])
+            json!(["preview", "target"])
         );
         // Every output alternative still declares the unknown postcondition and
         // the basis; the new submission_admitted branch keeps both const.

@@ -1081,6 +1081,9 @@ impl CheckinClient {
                         "cannot settle the iClass authentication attempt",
                     )
                 })?;
+                if failure.code == "handoff_contract_mismatch" {
+                    return Err(failure);
+                }
                 return Err(error(
                     failure.code,
                     "the iClass sign-on did not admit an authenticated session; no retry was performed",
@@ -1424,6 +1427,37 @@ fn commit_gate(payload: &RunPayload) -> Result<Value, Error> {
         "submission_attempted":false,"write_performed":false}),
     )
 }
+fn schedule_postcondition(detail: Value, schedule_id: &str) -> Result<Value, Error> {
+    if detail["result"] != "success" {
+        return Err(error(
+            "postcondition_unknown",
+            "detail response was not successful",
+        ));
+    }
+    let rows = detail["response"]["result"]
+        .as_array()
+        .ok_or_else(|| error("postcondition_unknown", "detail list unavailable"))?;
+    let mut matching = rows
+        .iter()
+        .filter(|row| row["courseSchedId"].as_str() == Some(schedule_id));
+    if matching.next().and_then(|row| row["signStatus"].as_str()) != Some("1")
+        || matching.next().is_some()
+    {
+        return Err(error("postcondition_unknown", "signed state not established"));
+    }
+    Ok(json!({"result":"success","response":detail["response"],"postcondition":"signStatus_1"}))
+}
+
+fn blocked_output(failure: Error) -> Value {
+    let mut output = json!({"result":if failure.code=="unsupported"{"unsupported"}else{"blocked"},"reason":failure.code,"write_performed":false});
+    if failure.code == "handoff_contract_mismatch" {
+        // Shared CAS errors carry static descriptions, including a distinct
+        // description for a callback answered without a loginName redirect.
+        output["handoff_detail"] = json!(failure.message);
+    }
+    output
+}
+
 pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     let result = (|| -> Result<Value, Error> {
         let input: RunInput = serde_json::from_str(input).map_err(|_| {
@@ -1517,29 +1551,8 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                         course_id: required(p.course_id.as_deref())?,
                     },
                 )?;
-                if matches!(input.operation, RunOperation::Postcondition) {
-                    if value["result"] != "success" {
-                        return Err(error(
-                            "postcondition_unknown",
-                            "detail response was not successful",
-                        ));
-                    }
-                    let rows = value["response"]["result"]
-                        .as_array()
-                        .ok_or_else(|| error("postcondition_unknown", "detail list unavailable"))?;
-                    let matching: Vec<_> = rows
-                        .iter()
-                        .filter(|r| r["courseSchedId"].as_str() == expected_sched)
-                        .collect();
-                    if matching.len() != 1 || matching[0]["signStatus"] != "1" {
-                        return Err(error(
-                            "postcondition_unknown",
-                            "signed state not established",
-                        ));
-                    }
-                    return Ok(
-                        json!({"result":"success","response":value["response"],"postcondition":"signStatus_1"}),
-                    );
+                if let Some(id) = expected_sched {
+                    return schedule_postcondition(value, id);
                 }
                 Ok(value)
             }
@@ -1561,9 +1574,7 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     })();
     Ok(match result {
         Ok(v) => v,
-        Err(e) => {
-            json!({"result":if e.code=="unsupported"{"unsupported"}else{"blocked"},"reason":e.code,"write_performed":false})
-        }
+        Err(e) => blocked_output(e),
     })
 }
 pub fn schema() -> Value {
@@ -1602,7 +1613,10 @@ pub fn schema() -> Value {
             "submission":"refused after the gate: operator presence cannot be verified remotely; a persistent atomic account+lesson reservation with unknown-outcome recovery is armed and consumed exactly once so the attempt is verifiable after a crash, but the mutation itself stays refused"},
         "writes":"blocked: plan/preview only; the exact-intent gate and owner-presence assertion are satisfied and a durable atomic account+lesson reservation is consumed exactly once, but no mutation transport is performed",
         "time_format_authority":"caller assertion, not upstream verified",
-        "output":{"type":"object","required":["result"],"properties":{"result":{"enum":["success","empty","session_expired","upstream_error","redirect","fallback","preview","blocked","unsupported","postcondition_unknown"]},"reason":{"type":"string"},"blocked_reason":{"type":"string"},"write_performed":{"const":false},"submission_attempted":{"const":false}}}})
+        "output":{"type":"object","required":["result"],
+            "if":{"required":["reason"],"properties":{"reason":{"const":"handoff_contract_mismatch"}}},
+            "then":{"required":["handoff_detail"]},"else":{"not":{"required":["handoff_detail"]}},
+            "properties":{"result":{"enum":["success","empty","session_expired","upstream_error","redirect","fallback","preview","blocked","unsupported","postcondition_unknown"]},"reason":{"type":"string"},"handoff_detail":{"type":"string","description":"Sanitized explanation when reason is handoff_contract_mismatch."},"blocked_reason":{"type":"string"},"write_performed":{"const":false},"submission_attempted":{"const":false}}}})
 }
 #[cfg(test)]
 fn numeric_session_admit(
@@ -2195,6 +2209,55 @@ mod tests {
                 parse_response(wire.as_bytes(), Some("application/json"))["result"],
                 "postcondition_unknown"
             );
+        }
+    }
+    #[test]
+    fn schedule_postcondition_requires_fresh_unique_signed_row() {
+        let ack = parse_response(br#"{"STATUS":"0"}"#, Some("application/json"));
+        assert_eq!(ack["result"], "success");
+        assert_eq!(
+            schedule_postcondition(ack, "lesson-a").unwrap_err().code,
+            "postcondition_unknown"
+        );
+        for rows in [
+            json!([]),
+            json!([{"courseSchedId":"lesson-b","signStatus":"1"}]),
+            json!([{"courseSchedId":"lesson-a","signStatus":"0"}]),
+            json!([{"courseSchedId":"lesson-a","signStatus":"1"},
+                {"courseSchedId":"lesson-a","signStatus":"1"}]),
+        ] {
+            let detail = json!({"result":"success","response":{"result":rows}});
+            assert_eq!(
+                schedule_postcondition(detail, "lesson-a").unwrap_err().code,
+                "postcondition_unknown"
+            );
+        }
+    }
+    #[test]
+    fn failed_ack_does_not_override_signed_schedule() {
+        let ack = parse_response(br#"{"STATUS":"101"}"#, Some("application/json"));
+        assert_eq!(ack["result"], "upstream_error");
+        assert!(ack.get("postcondition").is_none());
+
+        let detail = parse_response(
+            br#"{"STATUS":"0","result":[{"courseSchedId":"lesson-a","signStatus":"1"}]}"#,
+            Some("application/json"),
+        );
+        let outcome = schedule_postcondition(detail, "lesson-a").unwrap();
+        assert_eq!(outcome["postcondition"], "signStatus_1");
+        assert_eq!(outcome["response"]["result"][0]["signStatus"], "1");
+    }
+    #[test]
+    fn callback_mismatch_keeps_distinct_public_reason() {
+        let detail = "The iClass relying party answered the ticket callback without the reviewed single loginName handoff.";
+        let mismatch = blocked_output(error("handoff_contract_mismatch", detail));
+        assert_eq!(mismatch["result"], "blocked");
+        assert_eq!(mismatch["reason"], "handoff_contract_mismatch");
+        assert_eq!(mismatch["handoff_detail"], detail);
+        for reason in ["auth_latched", "challenge_requires_human"] {
+            let outcome = blocked_output(error(reason, "authentication blocked"));
+            assert_eq!(outcome["reason"], reason);
+            assert!(outcome.get("handoff_detail").is_none());
         }
     }
     #[test]

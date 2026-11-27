@@ -1,3 +1,69 @@
+## 2026-11-28: ten partially implemented capabilities completed offline
+
+Ten capabilities that the manifest listed as pending or partial were
+implemented in one wave, each by a separate worker on its own module. No
+campus request, authentication, submission or mutation was performed, and no
+credential reached a fixture, log or output.
+
+| Capability | What is now implemented offline |
+| --- | --- |
+| `electricity` | `poll` records a caller-supplied reading under a per-meter 900-second floor, refuses duplicate and out-of-order timestamps, reports each crossing once, and returns a structured blocker for `--online` before opening private storage |
+| `drive` | OAuth arming and consumption are one locked read-compare-consume step; observed mutations bind intent, revision, identities and digests into an immutable preview with a single-admission marker; `audit_pages` reports a broken cursor chain as incomplete |
+| `os-lab` | `validate` compares a supplied SSH peer against an out-of-band host-key pin for the exact destination and allows only `ls-remote`, `clone` and `fetch` on the exact repository; plans report `plan_usable_as_is: false` with the recorded NXDOMAIN observation |
+| `coursegrading` | `submit` takes the saved preview plus a separately confirmed target, rechecks identity and bytes, and classifies the postcondition across five states; a status read never asserts an accepted submission |
+| `enrol` | IEAS previews and commits carry an application scope, refuse the historical two-year term spelling and refuse `session_cookie`; an admitted commit reports an unknown postcondition |
+| `evaluation` | The relying-party ticket failure is settled as an HTTP failure rather than a credential rejection, before any task read; a supplied course `rwh` must match the digest-covered metadata |
+| `checkin` | Attendance is established only by a schedule read with exactly one signed row; the CAS handoff mismatch is reported distinctly from a credential rejection or a challenge |
+| `boya` | Owner-present mutation previews stay non-committable and name the missing contracts; reconciliation reports membership only from a complete chosen list inside a validated date window, and screens the selector before emitting it |
+| `marks` | `monitor` compares a complete result with a saved baseline, distinguishing a grade change from a policy change and applying its own 900-second floor |
+| `credits` | Both calculators report catalog, policy and assertion provenance, refuse a catalog outside the selected school and cohort, and list the courses that can contribute toward each deficit |
+
+### Verification
+
+The candidate builds with a locked offline build. Focused selections pass in
+full: 327 library cases across the ten modules plus the shared classifiers,
+and 94 integration cases across the module, CLI and doc-consumer suites.
+`buaa capabilities` equals `acceptance.json` byte for byte, help lists every
+new command surface, and `os-lab validate --online` is refused with exit 2
+before stdin is read. The full offline suite on the repaired head passed 1835
+cases with zero failures and three pre-existing ignores. Refusal latency
+measured in isolation is 8 to 16 milliseconds.
+
+`cargo fmt --check` and strict `clippy -D warnings` are not clean on this
+host for the base commit either: the toolchain here is rustc 1.99.1 with
+rustfmt 1.10 while the crate declares `rust-version = 1.89`, and both report
+findings in modules this wave never touched. Reformatting would produce an
+859-hunk diff unrelated to this work, so the drift is recorded rather than
+absorbed.
+
+### Review
+
+A first independent read-only review traced the integrated candidate and
+reported three P1, twenty-four P2 and ten P3 defects, including a credential
+echoed after response screening, a non-atomic OAuth consumption and a binary64
+round-trip that could lose a threshold crossing or fabricate a policy change.
+After those were repaired, a second review reported four P1 and three P2 in
+the admission paths and one P1, two P2 and nine P3 in the contracts and
+documents: ambiguous token sources that left one credential unscreened, an
+unreviewable follow-up cookie that could escape through retained pagination,
+an unsynced OAuth state truncation, meter state split between entry points, a
+postcondition readback unbound to the digest-covered course handle, and schema
+that could refuse documented inputs or accept impossible flag combinations.
+All findings were repaired with regression coverage and re-verified by an
+independent read-back of the repaired head; the evidence in `acceptance.json`
+records the repaired behaviour per capability.
+
+### Remaining live gaps
+
+None of the ten is live-verified. Each needs a separate authorized
+observation: a meter-scoped balance source, the AnyShare API base and state
+handoff, a reachable jump host, an authenticated CourseGrading session, the
+secure IEAS or yjsxk binding, a working evaluation ticket exchange, a
+`loginName`-bound iClass session, an owner-present Boya mutation, a multi-page
+graduate marks result and an authoritative training-program catalog. Those
+are recorded as blockers on the corresponding entries rather than inferred
+from the offline contracts.
+
 ## Graduate marks and selected-course reads
 
 `buaa marks session --online` signs in to graduate GSMIS, enters `wdcjapp`,

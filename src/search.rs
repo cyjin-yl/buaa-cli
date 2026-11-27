@@ -17,7 +17,7 @@ const ACCEPTANCE: &str = include_str!("../acceptance.json");
 const CREDITS: &str = include_str!("credits_catalog.json");
 const STATUS: &str = include_str!("../docs/STATUS.md");
 
-const DOCS: [(&str, &str); 16] = [
+const DOCS: [(&str, &str); 26] = [
     ("docs/ARCHIVE.md", include_str!("../docs/ARCHIVE.md")),
     (
         "docs/CAS-LOGIN-PROTOCOL.md",
@@ -52,6 +52,46 @@ const DOCS: [(&str, &str); 16] = [
     (
         "docs/features/agenda.md",
         include_str!("../docs/features/agenda.md"),
+    ),
+    (
+        "docs/features/boya.md",
+        include_str!("../docs/features/boya.md"),
+    ),
+    (
+        "docs/features/checkin.md",
+        include_str!("../docs/features/checkin.md"),
+    ),
+    (
+        "docs/features/coursegrading.md",
+        include_str!("../docs/features/coursegrading.md"),
+    ),
+    (
+        "docs/features/credits.md",
+        include_str!("../docs/features/credits.md"),
+    ),
+    (
+        "docs/features/drive.md",
+        include_str!("../docs/features/drive.md"),
+    ),
+    (
+        "docs/features/electricity.md",
+        include_str!("../docs/features/electricity.md"),
+    ),
+    (
+        "docs/features/enrol.md",
+        include_str!("../docs/features/enrol.md"),
+    ),
+    (
+        "docs/features/evaluation.md",
+        include_str!("../docs/features/evaluation.md"),
+    ),
+    (
+        "docs/features/marks.md",
+        include_str!("../docs/features/marks.md"),
+    ),
+    (
+        "docs/features/os-lab.md",
+        include_str!("../docs/features/os-lab.md"),
     ),
     (
         "docs/design/graceful-degradation.md",
@@ -765,7 +805,7 @@ mod tests {
     #[test]
     fn the_index_covers_every_document_and_status_section() {
         let counts = kind_counts();
-        assert_eq!(counts.get("doc"), Some(&16));
+        assert_eq!(counts.get("doc"), Some(&26));
         assert!(counts.get("status_section").copied().unwrap_or(0) >= 140);
         assert!(counts.get("capability").copied().unwrap_or(0) >= 50);
         assert!(counts.get("credit_course").copied().unwrap_or(0) >= 100);
@@ -778,16 +818,28 @@ mod tests {
                 .any(|result| result["id"] == "docs/CAS-LOGIN-PROTOCOL.md")
         );
         let all = search(&json!({"query": "buaa", "kinds": ["doc"], "limit": 100}).to_string());
-        assert_eq!(all["total"], 16);
-        for page in ["docs/index.html", "docs/design/graceful-degradation.md"] {
-            assert!(
-                all["results"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|result| result["id"] == page),
-                "missing page {page}"
-            );
+        assert_eq!(all["total"], 26);
+        let results = all["results"].as_array().unwrap();
+        let paths: std::collections::BTreeSet<_> = results
+            .iter()
+            .map(|result| result["id"].as_str().expect("document path"))
+            .collect();
+        assert_eq!(paths.len(), results.len(), "duplicate document paths");
+        for page in [
+            "docs/index.html",
+            "docs/design/graceful-degradation.md",
+            "docs/features/boya.md",
+            "docs/features/checkin.md",
+            "docs/features/coursegrading.md",
+            "docs/features/credits.md",
+            "docs/features/drive.md",
+            "docs/features/electricity.md",
+            "docs/features/enrol.md",
+            "docs/features/evaluation.md",
+            "docs/features/marks.md",
+            "docs/features/os-lab.md",
+        ] {
+            assert!(paths.contains(page), "missing page {page}");
         }
     }
 

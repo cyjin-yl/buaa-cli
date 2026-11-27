@@ -1,0 +1,9 @@
+# Teaching evaluations
+
+`buaa evaluation` accepts one JSON command on stdin. Use `buaa schema` for the input fields. To review answers offline, use `operation: "prepare"` with the supplied questionnaire topics and an `intent` containing the task, questionnaire, course, metadata and owner-authored answers. Each topic requires exactly one answer record. Choice answers must use declared option IDs. For a free-text topic, the current preview accepts only the empty answer marker. Inspect the returned `submission_body` before confirming its `preview_digest`.
+
+`operation: "submit_confirmed"` takes the same intent and topics, the `confirmed_digest`, a `previous_ledger` array and a `reconfirm` boolean. It accepts no session cookie. Changing an answer requires a fresh preview and digest. A missing answer blocks admission even with reconfirmation. The caller maintains the ledger and uses the returned `idempotency_key` for duplicate detection. The `preview_idempotency_key` identifies the preview separately. A duplicate ledger key requires explicit reconfirmation.
+
+A local admission reports `remote_request: false`, `submission_success: null` and `evaluation_postcondition_known: false`. Pattern confirmation, pattern revision and remote submission are disabled. A supplied course record cannot establish that this evaluation was submitted.
+
+`buaa evaluation session --online` supports a single explicitly authorized authentication attempt for tasks, questionnaires or courses. On November 15 and 17, 2026, CAS accepted the credential and the evaluation ticket endpoint returned HTTP 500 with the application's JSON error envelope. The session path reports `relying_party_error`, records an HTTP failure and returns before reading tasks. No authenticated task inventory was observed. A working handoff is needed to establish the current read contract. Remote submission also needs a verified mutation contract and authorized account- and preview-bound readback.

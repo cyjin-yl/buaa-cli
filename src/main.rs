@@ -73,6 +73,13 @@ fn service_error(error: buaa_cli::net::Error) -> CliError {
         "ppt_stream_unavailable" => ("ppt_stream_unavailable", 7),
         "unknown_outcome" => ("unknown_outcome", 9),
         "conflict" | "immutable_conflict" => ("conflict", 9),
+        // The caller must resolve the mismatch before retrying. Restoring the
+        // source file to its previewed bytes resolves a digest mismatch and
+        // lets the same request succeed. Only coursegrading constructs these
+        // as `net::Error` codes today. A module that reuses a name for a
+        // different outcome must map it itself.
+        "identity_mismatch" | "preview_mismatch" | "digest_mismatch" => ("invalid_input", 2),
+        "duplicate_submission" => ("conflict", 9),
         _ => ("unavailable", 7),
     };
     let message = match error.source {
@@ -134,6 +141,13 @@ fn run_marks(args: &[String]) -> CliResult {
             let input = read_input()?;
             buaa_cli::marks::gpa(&input)
         }
+        (Some("monitor"), None) if args.len() == 1 => {
+            let input = read_input()?;
+            match buaa_cli::marks::monitor(&input) {
+                Ok(value) => value,
+                Err(error) => error,
+            }
+        }
         (Some("baseline"), Some("save")) if args.len() == 3 => {
             let input = read_input()?;
             buaa_cli::marks::baseline_save(&input, path.unwrap())
@@ -148,7 +162,7 @@ fn run_marks(args: &[String]) -> CliResult {
             return Err((
                 "unsupported",
                 3,
-                "expected marks gpa, marks baseline save|show <absolute-path> or marks session [--online]".into(),
+                "expected marks gpa, marks monitor, marks baseline save|show <absolute-path> or marks session [--online]".into(),
             ));
         }
     };
@@ -623,11 +637,32 @@ fn json_text(value: &Value, key: &str) -> String {
 
 fn run_os_lab(args: &[String]) -> CliResult {
     let operation = match args.first().map(String::as_str) {
-        Some(operation @ ("read" | "plan" | "workflow")) => operation,
+        Some(operation @ ("read" | "plan" | "workflow" | "validate")) => operation,
         _ => return Err(
-            ("unsupported", 3, "expected os-lab read, plan or workflow".into()),
+            ("unsupported", 3, "expected os-lab read, plan, workflow or validate".into()),
         ),
     };
+    // Validation is pure local input checking: it has no online form, and is
+    // refused before stdin is read so no caller payload is consumed.
+    if operation == "validate" {
+        if args[1..].first().map(String::as_str) == Some("--online") {
+            return Err((
+                "invalid_input",
+                2,
+                "os-lab validate is offline only and takes no flags".into(),
+            ));
+        }
+        if !args[1..].is_empty() {
+            return Err((
+                "invalid_input",
+                2,
+                "os-lab validate takes no flags".into(),
+            ));
+        }
+        let input = Zeroizing::new(read_input()?);
+        let output = buaa_cli::os_lab::validate_plan(input.as_str()).map_err(service_error)?;
+        return emit(&output);
+    }
     let online = online_flag(&args[1..])?;
     if operation == "read" && !online {
         return Err(("invalid_input", 2, "os-lab read requires --online".into()));
@@ -655,20 +690,6 @@ struct CoursegradingStatusInput {
     content_type: Option<Zeroizing<String>>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CoursegradingSubmitInput {
-    course_id: String,
-    assignment_id: String,
-    problem_id: String,
-    local_file: String,
-    confirmed_sha256: String,
-    #[serde(default)]
-    reconfirm: bool,
-    #[serde(default)]
-    previous_ledger: Vec<String>,
-}
-
 fn zeroizing_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Zeroizing<String>, D::Error> {
@@ -691,7 +712,7 @@ fn run_coursegrading(args: &[String]) -> CliResult {
             return Err((
                 "unsupported",
                 3,
-                "expected coursegrading unsupported, probe-https, preview, status or submit".into(),
+                "expected coursegrading unsupported, probe-https, preview, status or submit [--online]".into(),
             ));
         }
     };
@@ -731,24 +752,9 @@ fn run_coursegrading(args: &[String]) -> CliResult {
                     "coursegrading submit requires a JSON object".into(),
                 ));
             }
-            let value: CoursegradingSubmitInput =
-                serde_json::from_str(input.as_str()).map_err(|_| {
-                    (
-                        "invalid_input",
-                        2,
-                        "invalid coursegrading submit input".into(),
-                    )
-                })?;
-            buaa_cli::coursegrading::submit_confirmed(&buaa_cli::coursegrading::SubmitRequest {
-                course_id: value.course_id,
-                assignment_id: value.assignment_id,
-                problem_id: value.problem_id,
-                local_file: value.local_file,
-                confirmed_sha256: value.confirmed_sha256,
-                reconfirm: value.reconfirm,
-                previous_ledger: value.previous_ledger,
-            })
-            .map_err(service_error)?
+            // The module parses the saved preview and the confirmed target as
+            // one duplicate-refusing object; no flat command input remains.
+            buaa_cli::coursegrading::submit_confirmed(input.as_str()).map_err(service_error)?
         }
         _ => {
             let input = Zeroizing::new(read_input()?);
@@ -857,7 +863,7 @@ fn run() -> CliResult {
     match command {
         "help" | "--help" if args.len() <= 1 => emit(&json!({
             "schema_version": 1,
-            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read|plan [--online]", "coursegrading unsupported|probe-https|preview|status [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings export [--online]", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings slides --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
+            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read --online", "os-lab plan", "os-lab workflow", "os-lab validate", "coursegrading unsupported|probe-https|preview|status|submit [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks monitor", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings export [--online]", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings slides --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
             "online_sessions": ["judge session --online", "finance session --online", "agenda session --online"],
             "network_policy": {"default":"offline", "opt_in":NETWORK_OPT_IN, "campus_account_enabled":true, "automatic_authentication_retry":false,"public_official_directory_enabled":true},
             "help": "recordings subtitles export reads authorized caller-supplied normalized segments, srt/vtt format and absolute new output path from JSON stdin; it is offline and does not verify source, rights or native track association. timed-input reads [seconds]text lines from stdin; default output NDJSON; --raw explicitly opts into pipe-compatible text; --dry-run validates without waiting. 'recordings session --offline' with intent 'RESUME CLASSROOM AUTH' validates durable governor state without sending a request; 'recordings session diagnose --online' submits no credential. Authentication attempts are always admitted — no latch requires clearing; challenges and HTTP 401/403 are reported per request."
