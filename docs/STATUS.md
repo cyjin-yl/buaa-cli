@@ -17,6 +17,13 @@ new command entries present in `help`, and the full offline suite green.
 Three compile errors and one wrong test premise were found and fixed during
 integration rather than by the authors.
 
+The three `tests/cli.rs` stdin-refusal cases were also given a 120-second
+process-startup allowance instead of five seconds. Their assertion is
+unchanged — stdin stays open and unwritten, so a command that read it could
+never exit — but the old bound charged startup on a loaded host to the
+refusal, and they failed only in full-suite runs (1883 passed, three failed)
+while the same binary passed 27/27 in isolation.
+
 ## 2026-11-28: ten partially implemented capabilities completed offline
 
 Ten capabilities that the manifest listed as pending or partial were
