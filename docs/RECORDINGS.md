@@ -98,7 +98,13 @@ Only outgoing `transcript_of` and `derived_from` relations are ancestry links. T
 
 Resolution is bounded to 16 ancestry hops, 64 loaded asset IDs and 128 retained edges. Missing assets, cycles, non-original terminals and resource limits produce explicit issues and incomplete provenance. A shared ancestor in a diamond is not a cycle. Dangling targets do not acquire fabricated hashes. Missing capture and segment timing remain null; ingestion time never substitutes for capture time.
 
-`hash_verification` is always `catalog_declared_not_blob_verified`. Bucket/key fields are catalog locators, not proof that an object was fetched or exists. This command does not verify or disclose object-store credentials and does not reconstruct missing originals or history.
+Search reports `hash_verification` as `catalog_declared_not_blob_verified`: bucket/key fields are catalog locators, not proof that an object was fetched or exists. Search does not verify or disclose object-store credentials and does not reconstruct missing originals or history. The separate verifier below upgrades this only for bytes the operator already holds.
+
+## Supplied local object verification
+
+`buaa recordings verify` compares one file the operator already has with the byte count and SHA-256 one catalog asset declares. It takes absolute `catalog` and `local_path` paths, `authorized: true` and either `asset_id` or the exact `bucket`/`object_key` pair; a missing asset or an ambiguous locator pair is refused. The object must be a regular file owned by the invoking user with exactly one link and no group or other permission bits, inside an immediate directory owned by that user at mode `0700`; symlinked components are refused. Reads are bounded to the declared length plus one byte, with a 64 GiB declaration ceiling, and the file identity and metadata are rechecked after the read.
+
+A match returns the catalog identity and an `asset` object carrying `asset_id`, `bytes`, `sha256`, `hash_verification: "supplied_local_object_blob_verified"` and `source_objects_fetched: false`; the reply reports `network_access: false` and omits the local path. This establishes equality with the selected catalog declaration for those bytes only: remote existence, origin, rights and media validity stay unverified, and search provenance is unchanged.
 
 ## Native classroom subtitles — supplied import
 
