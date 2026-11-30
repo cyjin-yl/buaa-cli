@@ -62,3 +62,12 @@ pub(crate) struct Provenance {
     pub complete: bool,
     pub hash_verification: &'static str,
 }
+
+#[derive(Serialize)]
+pub(crate) struct VerifiedLocalObject {
+    pub asset_id: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub hash_verification: &'static str,
+    pub source_objects_fetched: bool,
+}

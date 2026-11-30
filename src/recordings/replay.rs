@@ -58,38 +58,39 @@ impl Player {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReplayInput {
-    authorized: bool,
-    media: MediaInput,
-    player: Player,
+pub(crate) struct ReplayInput {
+    pub(crate) authorized: bool,
+    pub(crate) media: MediaInput,
+    pub(crate) player: Player,
     #[serde(default)]
-    headless: bool,
+    pub(crate) headless: bool,
     #[serde(default)]
-    subtitles: Option<SubtitleInput>,
+    pub(crate) subtitles: Option<SubtitleInput>,
     #[serde(default)]
-    seek_seconds: u64,
+    pub(crate) seek_seconds: u64,
     #[serde(default = "default_max_seconds")]
-    max_seconds: u64,
+    pub(crate) max_seconds: u64,
     #[serde(default)]
-    private_dir: Option<String>,
+    pub(crate) private_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MediaInput {
-    path: Option<String>,
-    url: Option<String>,
-    receipt_path: Option<String>,
+pub(crate) struct MediaInput {
+    pub(crate) path: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) receipt_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SubtitleInput {
-    path: Option<String>,
-    segments: Option<Vec<Value>>,
+pub(crate) struct SubtitleInput {
+    pub(crate) path: Option<String>,
+    pub(crate) segments: Option<Vec<Value>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum SubtitleFormat {
     Srt,
     Vtt,
@@ -121,19 +122,19 @@ impl SubtitleFormat {
 }
 
 #[derive(Clone, Debug)]
-struct FileIdentity {
-    byte_length: u64,
-    sha256: String,
+pub(crate) struct FileIdentity {
+    pub(crate) byte_length: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Debug)]
-struct LocalFile {
-    file: File,
-    identity: FileIdentity,
-    directory: File,
+pub(crate) struct LocalFile {
+    pub(crate) file: File,
+    pub(crate) identity: FileIdentity,
+    pub(crate) directory: File,
 }
 
-struct TemporarySubtitle {
+pub(crate) struct TemporarySubtitle {
     directory: File,
     name: CString,
     file: File,
@@ -149,7 +150,7 @@ impl Drop for TemporarySubtitle {
     }
 }
 
-struct PreparedSubtitle {
+pub(crate) struct PreparedSubtitle {
     format: SubtitleFormat,
     identity: FileIdentity,
     guard: SubtitleGuard,
@@ -170,8 +171,45 @@ impl SubtitleGuard {
 }
 
 impl PreparedSubtitle {
-    fn file(&self) -> &File {
+    pub(crate) fn file(&self) -> &File {
         self.guard.file()
+    }
+
+    pub(crate) fn format(&self) -> SubtitleFormat {
+        self.format
+    }
+
+    pub(crate) fn identity(&self) -> &FileIdentity {
+        &self.identity
+    }
+
+    /// Verify a generated subtitle still names the inode this operation
+    /// created. A caller-supplied existing path is opened through an admitted
+    /// descriptor and needs no such check.
+    pub(crate) fn verify_path_identity(&self) -> bool {
+        let SubtitleGuard::Generated { temporary } = &self.guard else {
+            return true;
+        };
+        let Ok(metadata) = temporary.file.metadata() else {
+            return false;
+        };
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the pinned directory and single-component name are live; a
+        // successful fstatat initializes `stat` without following a symlink.
+        let ok = unsafe {
+            libc::fstatat(
+                temporary.directory.as_raw_fd(),
+                temporary.name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0;
+        if !ok {
+            return false;
+        }
+        // SAFETY: fstatat succeeded and initialized `stat`.
+        let stat = unsafe { stat.assume_init() };
+        stat.st_dev == metadata.dev() && stat.st_ino == metadata.ino()
     }
 }
 
@@ -346,7 +384,7 @@ fn receipt_refused() -> Error {
     )
 }
 
-fn open_local_file(
+pub(crate) fn open_local_file(
     path: PathBuf,
     max_bytes: u64,
     require_single_link: bool,
@@ -372,7 +410,7 @@ fn open_local_file(
     })
 }
 
-fn digest_file(file: &mut File, max_bytes: u64) -> Result<FileIdentity, Error> {
+pub(crate) fn digest_file(file: &mut File, max_bytes: u64) -> Result<FileIdentity, Error> {
     let expected = file.metadata().map_err(|_| unavailable())?.len();
     if expected > max_bytes {
         return Err(invalid());
@@ -425,16 +463,28 @@ fn unlink_temp(directory: &File, name: &CString) {
     }
 }
 
-fn create_temporary_subtitle(directory: File, body: &[u8]) -> Result<TemporarySubtitle, Error> {
+pub(crate) fn create_temporary_subtitle(
+    directory: File,
+    body: &[u8],
+) -> Result<TemporarySubtitle, Error> {
+    create_temporary_subtitle_with_extension(directory, body, "srt")
+}
+
+fn create_temporary_subtitle_with_extension(
+    directory: File,
+    body: &[u8],
+    extension: &str,
+) -> Result<TemporarySubtitle, Error> {
     if body.is_empty() || body.len() as u64 > MAX_SUBTITLE_BYTES {
         return Err(invalid());
     }
     for _ in 0..16 {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let name_c = CString::new(format!(
-            ".buaa-replay-{}-{}.srt",
+            ".buaa-replay-{}-{}.{}",
             std::process::id(),
-            sequence
+            sequence,
+            extension
         ))
         .map_err(|_| unavailable())?;
         let name = name_c.to_str().map_err(|_| unavailable())?;
@@ -471,7 +521,42 @@ fn create_temporary_subtitle(directory: File, body: &[u8]) -> Result<TemporarySu
     Err(unavailable())
 }
 
-fn prepare_subtitle(request: &ReplayInput) -> Result<Option<PreparedSubtitle>, Error> {
+/// Write an already-normalized segment array into a new temporary subtitle
+/// file in `private_dir` and return it with the requested text format. The
+/// caller's directory must already be an owner-controlled private directory;
+/// the file is removed when the returned guard drops.
+pub(crate) fn prepare_generated_subtitle(
+    private_dir: &str,
+    segments: &[Value],
+    format: SubtitleFormat,
+) -> Result<PreparedSubtitle, Error> {
+    validate_segment_array(segments)?;
+    let private_path = validate_path_text(private_dir)?;
+    let directory =
+        crate::governor::open_directory(&private_path, false, true).map_err(|_| permission())?;
+    let body = match format {
+        SubtitleFormat::Srt => crate::recordings::subtitle_export::srt(segments)?,
+        SubtitleFormat::Vtt => crate::recordings::subtitle_export::vtt(segments)?,
+    };
+    let body = body.into_bytes();
+    let identity = FileIdentity {
+        byte_length: body.len() as u64,
+        sha256: digest_bytes(&body),
+    };
+    let temporary = match format {
+        SubtitleFormat::Srt => create_temporary_subtitle(directory, &body)?,
+        SubtitleFormat::Vtt => create_temporary_subtitle_with_extension(directory, &body, "vtt")?,
+    };
+    Ok(PreparedSubtitle {
+        format,
+        identity,
+        guard: SubtitleGuard::Generated { temporary },
+    })
+}
+
+pub(crate) fn prepare_subtitle(
+    request: &ReplayInput,
+) -> Result<Option<PreparedSubtitle>, Error> {
     let Some(subtitles) = request.subtitles.as_ref() else {
         return Ok(None);
     };
@@ -486,26 +571,15 @@ fn prepare_subtitle(request: &ReplayInput) -> Result<Option<PreparedSubtitle>, E
         }));
     }
     let segments = subtitles.segments.as_ref().ok_or_else(invalid)?;
-    validate_segment_array(segments)?;
     let private_dir = request.private_dir.as_deref().ok_or_else(invalid)?;
-    let private_path = validate_path_text(private_dir)?;
-    let directory =
-        crate::governor::open_directory(&private_path, false, true).map_err(|_| permission())?;
-    let body = crate::recordings::subtitle_export::srt(segments)?;
-    let body = body.into_bytes();
-    let temporary = create_temporary_subtitle(directory, &body)?;
-    let identity = FileIdentity {
-        byte_length: body.len() as u64,
-        sha256: digest_bytes(&body),
-    };
-    Ok(Some(PreparedSubtitle {
-        format: SubtitleFormat::Srt,
-        identity,
-        guard: SubtitleGuard::Generated { temporary },
-    }))
+    Ok(Some(prepare_generated_subtitle(
+        private_dir,
+        segments,
+        SubtitleFormat::Srt,
+    )?))
 }
 
-fn prepare_media(request: &ReplayInput) -> Result<LocalFile, Error> {
+pub(crate) fn prepare_media(request: &ReplayInput) -> Result<LocalFile, Error> {
     if let Some(url) = request.media.url.as_deref() {
         let _ = validate_url_text(url)?;
         return Err(unsupported());
@@ -514,7 +588,10 @@ fn prepare_media(request: &ReplayInput) -> Result<LocalFile, Error> {
     open_local_file(path, MAX_MEDIA_BYTES, request.media.receipt_path.is_some())
 }
 
-fn bind_media_receipt(request: &ReplayInput, media: &LocalFile) -> Result<&'static str, Error> {
+pub(crate) fn bind_media_receipt(
+    request: &ReplayInput,
+    media: &LocalFile,
+) -> Result<&'static str, Error> {
     let Some(receipt_path) = request.media.receipt_path.as_deref() else {
         return Ok("operator_asserted");
     };
@@ -617,7 +694,7 @@ pub(crate) fn build_argv(
 
 const CHILD_FD_MIN: i32 = 3;
 
-fn duplicate_for_child(file: &File) -> Result<File, Error> {
+pub(crate) fn duplicate_for_child(file: &File) -> Result<File, Error> {
     // Keep the admitted descriptor and duplicate it rather than changing its
     // close-on-exec flag in the parent.  Starting at fd 3 also avoids the
     // stdio descriptors that Command configures in the child before exec.
@@ -629,7 +706,7 @@ fn duplicate_for_child(file: &File) -> Result<File, Error> {
     Ok(unsafe { File::from_raw_fd(duplicate) })
 }
 
-fn descriptor_path(file: &File) -> String {
+pub(crate) fn descriptor_path(file: &File) -> String {
     format!("/proc/self/fd/{}", file.as_raw_fd())
 }
 
@@ -886,7 +963,7 @@ fn stop_after_bound(child: &mut Child) -> Result<ExitStatus, Error> {
     }
 }
 
-fn run_player(
+pub(crate) fn run_player(
     player: Player,
     argv: &[String],
     max_seconds: u64,

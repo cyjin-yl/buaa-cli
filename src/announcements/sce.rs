@@ -12,13 +12,14 @@ use super::{
     college_html, describe_college_surface, element_text, entry_in_scope, failed_contract,
     html_fallback, inert_element, invalid_article, invalid_list, is_admitted_html,
     is_safe_public_fallback, parse_iso_date, refuse_unsafe_listing, retrieval, unavailable,
-    viewer::{self, validate_pdf},
+    viewer::{
+        self, DocumentKind, declared_hint_target, document_receipt, validate_declared_document,
+    },
 };
 use crate::net::{
     ArchiveClient, CacheMode, Error, SCE_NOTICES_URL, SCE_ROOT_URL, cms_pdf_path_allowed,
     sce_path_allowed,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
 use url::Url;
@@ -643,7 +644,8 @@ fn bind_article_listing(
 }
 
 /// Retrieve the one original PDF declared by the owned viewer of a retained
-/// Chemistry article. Directory, root, listing and article reads are
+/// Chemistry article, or one attachment link that article declared at the
+/// requested 1-based ordinal. Directory, root, listing and article reads are
 /// cache-first; `mode` revalidates only the selected immutable document.
 pub(super) fn document(mode: CacheMode, input: &DocumentInput) -> Result<Value, Error> {
     if input.source_page == Some(0) {
@@ -652,49 +654,97 @@ pub(super) fn document(mode: CacheMode, input: &DocumentInput) -> Result<Value, 
     let article = resolve_article(&input.article_url)?;
     let page = input.source_page.unwrap_or(1);
     let (client, attribution) = bound_client(mode)?;
-    document_with_client(client, mode, &article, page, attribution)
+    match input.attachment_ordinal {
+        Some(ordinal) => {
+            document_with_client_ordinal(client, mode, &article, page, attribution, Some(ordinal))
+        }
+        None => document_with_client(client, mode, &article, page, attribution),
+    }
 }
 
+/// Default document read: the original PDF declared by the owned source viewer.
 pub(crate) fn document_with_client(
     client: ArchiveClient,
     mode: CacheMode,
     article: &Url,
     source_page: u32,
+    attribution: Value,
+) -> Result<Value, Error> {
+    document_with_client_ordinal(client, mode, article, source_page, attribution, None)
+}
+
+/// Document read that may select one declared attachment hint by 1-based
+/// ordinal. `None` keeps the source-viewer original-PDF selection.
+pub(crate) fn document_with_client_ordinal(
+    client: ArchiveClient,
+    mode: CacheMode,
+    article: &Url,
+    source_page: u32,
     mut attribution: Value,
+    attachment_ordinal: Option<u32>,
 ) -> Result<Value, Error> {
     let client = client.with_cache_mode(discovery_mode(mode));
     let listing = bind_article_listing(&client, article, &mut attribution, source_page)?;
-    let (target, source) = client.get::<Result<(Url, Value), Error>>(article, false, |response| {
-        let document = college_html(response)?;
-        refuse_unsafe_listing(response, &document)?;
-        Ok(content_element(&document).and_then(|content| {
-            let body = body_element(content)?;
-            declared_pdf(body, article)?
-                .map(|target| (target, retrieval(response)))
-                .ok_or_else(|| {
-                    Error::new(
-                        "unsupported",
-                        "retained Chemistry original declares no reviewed original PDF",
-                    )
-                })
-        }))
-    })??;
+    let (target, kind, source) =
+        client.get::<Result<(Url, DocumentKind, Value), Error>>(article, false, |response| {
+            let document = college_html(response)?;
+            refuse_unsafe_listing(response, &document)?;
+            Ok(content_element(&document).and_then(|content| {
+                let body = body_element(content)?;
+                document_target(body, article, attachment_ordinal)
+                    .map(|(target, kind)| (target, kind, retrieval(response)))
+            }))
+        })??;
     client.with_cache_mode(mode).get(&target, true, |response| {
         if response.status != 200 {
             return Err(unavailable());
         }
-        validate_pdf(response)?;
+        let validation = validate_declared_document(kind, response)?;
+        let receipt = document_receipt(&validation, response);
+        let relationship = if kind == DocumentKind::Pdf {
+            "original PDF declared by the owned source viewer; not its derived preview images"
+        } else {
+            "attachment link declared by the retained article; not a derived preview image and not an inferred path"
+        };
         Ok(json!({
             "schema_version":1,"type":"announcement_document","result":"source_document_bytes",
             "publisher":PUBLISHER,"college":"sce","source_article":source,"source_listing":listing,"directory_attribution":attribution,
             "reference_policy":"retained article and source-listing snapshots; refresh them separately to discover changed declarations",
-            "relationship":"original PDF declared by the owned source viewer; not its derived preview images",
-            "document":{"media_type":"application/pdf","byte_length":response.body.len(),"sha256":response.sha256,"content_base64":STANDARD.encode(&response.body)},
-            "retrieval":retrieval(response),
-            "verification":{"hash_scope":"retrieved_document_bytes","pdf_framing_checked":true,"external_published_checksum_verified":false,"publisher_signature_verified":false,"document_safety_scan_performed":false},
-            "completeness":{"scope":"single_source_declared_pdf","other_attachments_fetched":false,"preview_images_fetched":false,"text_extracted":false,"ocr_performed":false},
+            "relationship":relationship,
+            "document":receipt["document"].clone(),
+            "retrieval":receipt["retrieval"].clone(),
+            "verification":receipt["verification"].clone(),
+            "completeness":receipt["completeness"].clone(),
         }))
     })
+}
+
+/// Select the declared document target of a retained Chemistry article. With
+/// no ordinal the owned-viewer original PDF is used; an ordinal resolves the
+/// retained attachment hint at that 1-based position, never a guessed path.
+fn document_target(
+    body: ElementRef<'_>,
+    article: &Url,
+    attachment_ordinal: Option<u32>,
+) -> Result<(Url, DocumentKind), Error> {
+    let Some(ordinal) = attachment_ordinal else {
+        return declared_pdf(body, article)?
+            .map(|target| (target, DocumentKind::Pdf))
+            .ok_or_else(|| {
+                Error::new(
+                    "unsupported",
+                    "retained Chemistry original declares no reviewed original PDF",
+                )
+            });
+    };
+    let (_, hints, _) = article_body(body, true)?;
+    let hint = hints.get(ordinal as usize - 1).ok_or_else(|| {
+        Error::new(
+            "unsupported",
+            "retained Chemistry article declares no attachment hint at the requested ordinal",
+        )
+    })?;
+    declared_hint_target(hint, article)
 }
 
 #[cfg(test)]
@@ -825,6 +875,41 @@ mod tests {
     fn normalize_fixture(page: &str) -> Result<Value, Error> {
         let response = response(page);
         normalize(&response, &college_html(&response)?)
+    }
+
+    #[test]
+    fn chemistry_document_ordinal_resolves_only_declared_attachment_hints() {
+        let metadata = "<div class='other-s'>发布日期：2000-02-29</div>";
+        let body_html = format!(
+            r#"<p>Source prose.</p><p><a href="files/notice.docx">Notice form</a></p><p><a href="{SCE_PDF}">Original attachment</a></p><script>showVsbpdfIframe("{SCE_PDF}","100%");</script>"#
+        );
+        let page = article_fixture(&body_html, metadata);
+        let parsed = college_html(&response(&page)).unwrap();
+        let content = content_element(&parsed).unwrap();
+        let body = body_element(content).unwrap();
+        let article = Url::parse("https://sce.buaa.edu.cn/info/1013/42.htm").unwrap();
+
+        // Omitted ordinal keeps the owned-viewer original PDF selection.
+        let (target, kind) = document_target(body, &article, None).unwrap();
+        assert_eq!(kind, DocumentKind::Pdf);
+        assert_eq!(target.as_str(), format!("https://sce.buaa.edu.cn{SCE_PDF}"));
+
+        // Ordinal 1 resolves the first declared link exactly as declared.
+        let (target, kind) = document_target(body, &article, Some(1)).unwrap();
+        assert_eq!(kind, DocumentKind::Docx);
+        assert_eq!(
+            target.as_str(),
+            "https://sce.buaa.edu.cn/info/1013/files/notice.docx"
+        );
+        let (target, kind) = document_target(body, &article, Some(2)).unwrap();
+        assert_eq!(kind, DocumentKind::Pdf);
+        assert_eq!(target.as_str(), format!("https://sce.buaa.edu.cn{SCE_PDF}"));
+
+        // An ordinal beyond the retained hints never falls back or guesses.
+        assert_eq!(
+            document_target(body, &article, Some(3)).unwrap_err().code,
+            "unsupported"
+        );
     }
 
     #[test]
@@ -962,7 +1047,11 @@ mod tests {
     fn sce_document_input_rejects_unsupported_selector_and_zero_page() {
         for (raw, expected) in [
             (
-                r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":1}"#,
+                r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":0}"#,
+                "invalid_input",
+            ),
+            (
+                r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":33}"#,
                 "invalid_input",
             ),
             (
@@ -977,6 +1066,13 @@ mod tests {
                 expected
             );
         }
+        // A bounded ordinal is an admitted selector, not a rejected field.
+        assert!(
+            serde_json::from_str::<DocumentInput>(
+                r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":1}"#
+            )
+            .is_ok()
+        );
         for raw in [
             r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","source_page":null}"#,
             r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":null}"#,

@@ -1,7 +1,11 @@
 //! Explicit native classroom subtitle selection, with separate supplied and
 //! fixed-origin governed HTTP originals. Neither path fetches recording media.
 use super::digest;
-use super::replay::{Player, SubtitleFormat, build_argv, subtitle_format as player_subtitle_format};
+use super::replay::{
+    Player, ReplayInput, SubtitleFormat, SubtitleInput, bind_media_receipt, build_argv,
+    descriptor_path, duplicate_for_child, exit_status_json, prepare_generated_subtitle,
+    prepare_media, prepare_subtitle, run_player, subtitle_format as player_subtitle_format,
+};
 use crate::governor;
 use crate::net::{
     CLASSROOM_ORIGIN, CLASSROOM_TRANSCRIPT_PATH, CacheMode, CacheStatus, ClassroomClient, Error,
@@ -850,7 +854,7 @@ pub fn schema() -> Value {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ServeTrackInput<'a> {
+struct ServeTrackInput {
     #[serde(default)]
     authorized: bool,
     /// The normalized segment array already produced by import or export; the
@@ -862,98 +866,513 @@ struct ServeTrackInput<'a> {
     player: Player,
     #[serde(default)]
     headless: bool,
-    /// The local subtitle file to submit to the player. When absent the
-    /// caller supplies an already-exported SRT/VTT file path; when present the
-    /// segments are exported to that path through the reviewed formatter.
-    #[serde(borrow, default)]
-    subtitle_path: Option<std::borrow::Cow<'a, str>>,
+    /// An existing SRT/WebVTT file to submit after its extension selects the
+    /// format. When absent the segments are materialized into `private_dir`
+    /// through replay's reviewed temporary-subtitle path and removed again
+    /// after the bounded player run.
+    #[serde(default)]
+    subtitle_path: Option<String>,
+    /// Text format for a generated subtitle. Only valid when `subtitle_path`
+    /// is absent; a supplied path selects its own format from its extension.
+    #[serde(default)]
+    format: Option<SubtitleFormat>,
+    /// The local media to play, with replay's media semantics: one absolute
+    /// owner-controlled local path, an optional acquisition receipt for that
+    /// path, and no remote URL.
+    media: super::replay::MediaInput,
+    /// Owner-controlled 0700 absolute directory that receives a generated
+    /// subtitle. Required exactly when `subtitle_path` is absent.
+    #[serde(default)]
+    private_dir: Option<String>,
+    #[serde(default)]
+    seek_seconds: u64,
+    #[serde(default = "default_serve_max_seconds")]
+    max_seconds: u64,
 }
 
-/// Serve and select a native-platform or local subtitle track for a replay or
-/// live player. The track's cues, source and time provenance and the
-/// per-player subtitle argv are admitted without inventing a language,
-/// speaker or missing timing. The segments are the already-normalized cue
-/// array from import; the derivation digest and selection carried in the
-/// segments' provenance are reported, not re-invented. Synchronization is the
-/// exact integer-second-to-millisecond conversion import already applied, and
-/// live updates are the caller's responsibility, not this module's.
+fn default_serve_max_seconds() -> u64 {
+    120
+}
+
+/// Build the player argv for an admitted media descriptor and the subtitle
+/// file materialized or supplied for it. Both arguments are proc-fd names of
+/// descriptors this process keeps open, so a pathname replacement cannot
+/// change what the player opens.
+fn serve_argv(
+    player: Player,
+    media_descriptor: &str,
+    subtitle_descriptor: &str,
+    format: SubtitleFormat,
+    seek_seconds: u64,
+    headless: bool,
+) -> Vec<String> {
+    build_argv(
+        player,
+        media_descriptor,
+        Some(subtitle_descriptor),
+        Some(format),
+        seek_seconds,
+        headless,
+    )
+}
+
+/// Materialize a caller-supplied normalized track into a local subtitle file
+/// and launch the reviewed player against caller-supplied local media.
+///
+/// The cues, their source and time provenance, and the per-player subtitle
+/// argv are admitted without inventing a language, speaker or missing timing.
+/// The segments are the already-normalized cue array from import; the
+/// derivation digest and selection carried in their provenance are reported,
+/// not re-invented. Synchronization metadata is the exact
+/// integer-second-to-millisecond conversion import already applied; live
+/// updates remain the caller's responsibility. Whether the player rendered
+/// the cues, synchronized them, or produced audio is not observable here.
 pub fn serve_track(input: &str) -> Result<Value, Error> {
     if input.len() > MAX_INPUT {
         return Err(invalid());
     }
-    let request: ServeTrackInput<'_> = serde_json::from_str(input).map_err(|_| invalid())?;
+    let request: ServeTrackInput = serde_json::from_str(input).map_err(|_| invalid())?;
     if !request.authorized {
         return Err(Error::new(
             "permission",
             "Explicit authorization for the subtitle service is required.",
         ));
     }
-    let segments = request.segments.as_array().ok_or_else(invalid)?;
+    if request.max_seconds == 0 || request.max_seconds > 3600 {
+        return Err(invalid());
+    }
+    // Replay admits exactly one local path or one (refused) remote URL, and a
+    // receipt only describes a local path.
+    let media_sources =
+        usize::from(request.media.path.is_some()) + usize::from(request.media.url.is_some());
+    if media_sources != 1
+        || (request.media.receipt_path.is_some() && request.media.path.is_none())
+    {
+        return Err(invalid());
+    }
+    let segments = request.segments.as_array().ok_or_else(invalid)?.clone();
     if segments.is_empty() {
         return Err(invalid());
     }
+    let segment_count = segments.len();
     // The track must be representable in a bounded SRT or WebVTT file, the
     // same review the replay player's subtitle path applies. A segment that
     // cannot be written literally is refused here rather than smuggled to the
     // player.
-    let format = if request.subtitle_path.is_some() {
-        player_subtitle_format(std::path::Path::new(request.subtitle_path.as_deref().unwrap()))?
-    } else {
-        SubtitleFormat::Srt
+    let supplied = request.subtitle_path.is_some();
+    if supplied && request.format.is_some() {
+        // A supplied file owns its format; a second, potentially disagreeing
+        // selector is refused instead of guessed.
+        return Err(invalid());
+    }
+    let format = match request.subtitle_path.as_deref() {
+        Some(path) => player_subtitle_format(Path::new(path))?,
+        None => request.format.unwrap_or(SubtitleFormat::Srt),
     };
     let _ = match format {
         SubtitleFormat::Srt => export_srt(&request.segments),
         SubtitleFormat::Vtt => export_vtt(&request.segments),
     }?;
-    // The reviewed player argv: the subtitle file is submitted with the
-    // per-player demuxer/type, so the track is actually bound to the player,
-    // not merely asserted. A live player receives the same argv through the
-    // identical construction replay uses.
-    let subtitle_arg: &str = request.subtitle_path.as_deref().unwrap_or("<segments>");
-    let argv = build_argv(request.player, "<live-or-replay-media>", Some(subtitle_arg), Some(format), 0, request.headless);
+    let replay_request = ReplayInput {
+        authorized: true,
+        media: request.media,
+        player: request.player,
+        headless: request.headless,
+        subtitles: request.subtitle_path.map(|path| SubtitleInput {
+            path: Some(path),
+            segments: None,
+        }),
+        seek_seconds: request.seek_seconds,
+        max_seconds: request.max_seconds,
+        private_dir: request.private_dir.clone(),
+    };
+    // Media admission and its optional local receipt binding are replay's,
+    // unchanged. The subtitle file is either the supplied file or is written
+    // into the caller's own private directory through replay's temporary
+    // subtitle path; its identity is re-checked against the created inode
+    // before launch so a pathname replacement cannot redirect the player.
+    let media = prepare_media(&replay_request)?;
+    let binding = bind_media_receipt(&replay_request, &media)?;
+    let subtitle = if supplied {
+        prepare_subtitle(&replay_request)?.ok_or_else(invalid)?
+    } else {
+        prepare_generated_subtitle(
+            request.private_dir.as_deref().ok_or_else(invalid)?,
+            &segments,
+            format,
+        )?
+    };
+    if !subtitle.verify_path_identity() {
+        return Err(Error::new(
+            "conflict",
+            "Materialized subtitle changed before playback.",
+        ));
+    }
+    // The player receives proc-fd paths backed by the descriptors admitted
+    // and hashed above. The duplicates stay alive through the whole bounded
+    // child lifetime, so a pathname replacement cannot change what is opened.
+    let media_for_child = duplicate_for_child(&media.file)?;
+    let subtitle_for_child = duplicate_for_child(subtitle.file())?;
+    let media_descriptor = descriptor_path(&media_for_child);
+    let subtitle_descriptor = descriptor_path(&subtitle_for_child);
+    let argv = serve_argv(
+        request.player,
+        &media_descriptor,
+        &subtitle_descriptor,
+        subtitle.format(),
+        request.seek_seconds,
+        request.headless,
+    );
+    let observation = run_player(
+        request.player,
+        &argv,
+        request.max_seconds,
+        &media_for_child,
+        Some(&subtitle_for_child),
+    )?;
+    let materialization = if supplied {
+        "caller_supplied_existing_file"
+    } else {
+        "generated_private_directory_file"
+    };
     Ok(json!({
         "schema_version":1,"type":"recording_subtitle_service","result":"track_served",
         "player":request.player.as_str(),"headless":request.headless,
         "track":{
             "format":format.as_str(),
-            "segments":segments.len(),
+            "segments":segment_count,
             "source_provenance":"caller_supplied_normalized_track",
             "time_provenance":"exact_integer_seconds_to_milliseconds",
             "language_invented":false,"speaker_invented":false,"missing_timing_invented":false
         },
+        "subtitle":{
+            "submitted":true,
+            "format":subtitle.format().as_str(),
+            "materialization":materialization,
+            "byte_length":subtitle.identity().byte_length,
+            "sha256":subtitle.identity().sha256,
+        },
+        "media":{
+            "kind":"local_file",
+            "byte_length":media.identity.byte_length,
+            "sha256":media.identity.sha256,
+            "binding":binding,
+        },
         "synchronization":{"conversion":"exact_integer_seconds_to_milliseconds","live_updates":"caller_responsibility","rendering_verified":false},
-        "submitted":{"player_argv":true,"subtitle_argv":argv.iter().any(|arg| arg.starts_with("--sub"))},
+        "submitted":{
+            "player_argv":true,
+            "media_descriptor":true,
+            "subtitle_argv":argv.iter().any(|arg| arg.starts_with("--sub")),
+            "seek_seconds":request.seek_seconds,
+            "max_seconds":request.max_seconds,
+        },
+        "bounded_run":{
+            "process_launch":true,
+            "max_seconds":request.max_seconds,
+            "stopped_by_bound":observation.stopped_by_bound,
+            "stopped_by_stop":observation.stopped_by_stop,
+        },
+        "observed_exit":{
+            "process_launch":true,
+            "status":exit_status_json(&observation.status),
+            "stopped_by_bound":observation.stopped_by_bound,
+        },
         "network_access":false,"source_objects_fetched":false,"catalog_modified":false,
-        "unverified":{"subtitle_rendering":true,"subtitle_synchronization":true,"physical_audio_output":true,"live_playback":true}
+        "unverified":{
+            "subtitle_rendering":true,
+            "subtitle_synchronization":true,
+            "physical_audio_output":true,
+            "live_playback":true,
+            "native_track_media_binding":true,
+            "media_rights":true,
+            "media_immutability":true
+        }
     }))
+}
+
+/// Return the standalone input/output schema for `recordings subtitles serve`.
+pub fn serve_schema() -> Value {
+    let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+    let segment = json!({
+        "type":"object",
+        "required":["start_ms","end_ms","text"],
+        "properties":{
+            "start_ms":{"type":"integer","minimum":0},
+            "end_ms":{"type":"integer","minimum":0},
+            "text":{"type":"string","maxLength":MAX_TEXT},
+        },
+        "additionalProperties":true,
+    });
+    json!({
+        "command":"recordings subtitles serve",
+        "input":{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["authorized","segments","player","media"],
+            "properties":{
+                "authorized":{"const":true,"description":"Caller attests authorization for the supplied track and media; rights are not verified."},
+                "segments":{"type":"array","minItems":1,"maxItems":MAX_SEGMENTS,"items":segment,"description":"Caller-supplied normalized cues; end must be at least start. Text and translation are rendered only as supplied."},
+                "player":{"enum":["mpv","vlc"]},
+                "headless":{"type":"boolean","default":false,"description":"Use null/dummy audio/video sinks only when explicitly true."},
+                "subtitle_path":{"type":["string","null"],"minLength":1,"maxLength":4096,"description":"Existing SRT/WebVTT file; its extension selects the format. Omit to materialize the segments into private_dir."},
+                "format":{"type":["string","null"],"enum":["srt","vtt",null],"description":"Text format for a generated subtitle; refused when a subtitle_path is supplied."},
+                "media":{
+                    "type":"object",
+                    "additionalProperties":false,
+                    "required":["path"],
+                    "properties":{
+                        "path":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute owner-controlled local media path; remote media is refused."},
+                        "url":{"type":"null","description":"Remote media is refused because no generic governed media-origin profile exists."},
+                        "receipt_path":{"type":["string","null"],"minLength":1,"maxLength":4096,"description":"Optional private local acquisition receipt for the media path; a mismatch is rejected before launch."}
+                    }
+                },
+                "private_dir":{"type":["string","null"],"minLength":1,"maxLength":4096,"description":"Required exactly when subtitle_path is absent: an existing owner-controlled 0700 absolute directory with no symlink components."},
+                "seek_seconds":{"type":"integer","minimum":0,"default":0},
+                "max_seconds":{"type":"integer","minimum":1,"maximum":3600,"default":120}
+            }
+        },
+        "output":{
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["schema_version","type","result","player","headless","track","subtitle","media","synchronization","submitted","bounded_run","observed_exit","network_access","source_objects_fetched","catalog_modified","unverified"],
+            "properties":{
+                "schema_version":{"const":1},
+                "type":{"const":"recording_subtitle_service"},
+                "result":{"const":"track_served"},
+                "player":{"enum":["mpv","vlc"]},
+                "headless":{"type":"boolean"},
+                "track":{"type":"object","additionalProperties":false,"required":["format","segments","source_provenance","time_provenance","language_invented","speaker_invented","missing_timing_invented"],"properties":{
+                    "format":{"enum":["srt","vtt"]},
+                    "segments":{"type":"integer","minimum":1},
+                    "source_provenance":{"const":"caller_supplied_normalized_track"},
+                    "time_provenance":{"const":"exact_integer_seconds_to_milliseconds"},
+                    "language_invented":{"const":false},
+                    "speaker_invented":{"const":false},
+                    "missing_timing_invented":{"const":false}
+                }},
+                "subtitle":{"type":"object","additionalProperties":false,"required":["submitted","format","materialization","byte_length","sha256"],"properties":{
+                    "submitted":{"const":true},
+                    "format":{"enum":["srt","vtt"]},
+                    "materialization":{"enum":["caller_supplied_existing_file","generated_private_directory_file"]},
+                    "byte_length":{"type":"integer","minimum":0},
+                    "sha256":hash
+                }},
+                "media":{"type":"object","additionalProperties":false,"required":["kind","byte_length","sha256","binding"],"properties":{
+                    "kind":{"const":"local_file"},
+                    "byte_length":{"type":"integer","minimum":0},
+                    "sha256":hash,
+                    "binding":{"enum":["operator_asserted","local_receipt_match"]}
+                }},
+                "synchronization":{"type":"object","additionalProperties":false,"required":["conversion","live_updates","rendering_verified"],"properties":{
+                    "conversion":{"const":"exact_integer_seconds_to_milliseconds"},
+                    "live_updates":{"const":"caller_responsibility"},
+                    "rendering_verified":{"const":false}
+                }},
+                "submitted":{"type":"object","additionalProperties":false,"required":["player_argv","media_descriptor","subtitle_argv","seek_seconds","max_seconds"],"properties":{
+                    "player_argv":{"const":true},
+                    "media_descriptor":{"const":true},
+                    "subtitle_argv":{"type":"boolean"},
+                    "seek_seconds":{"type":"integer","minimum":0},
+                    "max_seconds":{"type":"integer","minimum":1,"maximum":3600}
+                }},
+                "bounded_run":{"type":"object","additionalProperties":false,"required":["process_launch","max_seconds","stopped_by_bound","stopped_by_stop"],"properties":{
+                    "process_launch":{"const":true},
+                    "max_seconds":{"type":"integer","minimum":1,"maximum":3600},
+                    "stopped_by_bound":{"type":"boolean"},
+                    "stopped_by_stop":{"type":"boolean"}
+                }},
+                "observed_exit":{"type":"object","additionalProperties":false,"required":["process_launch","status","stopped_by_bound"],"properties":{
+                    "process_launch":{"const":true},
+                    "status":{"type":"object","additionalProperties":false,"required":["code","signal","success"],"properties":{
+                        "code":{"type":["integer","null"]},
+                        "signal":{"type":["integer","null"]},
+                        "success":{"type":"boolean"}
+                    }},
+                    "stopped_by_bound":{"type":"boolean"}
+                }},
+                "network_access":{"const":false},
+                "source_objects_fetched":{"const":false},
+                "catalog_modified":{"const":false},
+                "unverified":{"type":"object","additionalProperties":false,"required":["subtitle_rendering","subtitle_synchronization","physical_audio_output","live_playback","native_track_media_binding","media_rights","media_immutability"],"properties":{
+                    "subtitle_rendering":{"const":true},
+                    "subtitle_synchronization":{"const":true},
+                    "physical_audio_output":{"const":true},
+                    "live_playback":{"const":true},
+                    "native_track_media_binding":{"const":true},
+                    "media_rights":{"const":true},
+                    "media_immutability":{"const":true}
+                }}
+            }
+        },
+        "limits":{"max_input_bytes":MAX_INPUT,"max_segments":MAX_SEGMENTS,"max_segment_text_bytes":MAX_TEXT,"max_seconds":3600},
+        "network_policy":{"media":"local file only; remote media is refused","subtitle_file":"existing supplied file or generated in a caller-owned private directory","player":"mpv/VLC child runs under the replay seccomp/fd-isolation sandbox"}
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ServeTestRoot(std::path::PathBuf);
+
+    impl ServeTestRoot {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "buaa-subtitle-serve-{}-{}",
+                std::process::id(),
+                EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).expect("test directory");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+                .expect("test permissions");
+            Self(path)
+        }
+    }
+
+    impl Drop for ServeTestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn serve_request(segments: &Value, private_dir: &ServeTestRoot) -> ReplayInput {
+        ReplayInput {
+            authorized: true,
+            media: serde_json::from_value(json!({"path": "/tmp/serve-media.mp4"}))
+                .expect("media input"),
+            player: Player::Mpv,
+            headless: true,
+            subtitles: Some(SubtitleInput {
+                path: None,
+                segments: Some(segments.as_array().cloned().expect("segment array")),
+            }),
+            seek_seconds: 0,
+            max_seconds: 5,
+            private_dir: Some(private_dir.0.to_str().unwrap().to_owned()),
+        }
+    }
+
     #[test]
-    fn serve_track_binds_the_reviewed_player_argv() {
-        // A caller-supplied normalized track is served to an admitted player.
-        // The player argv is built through replay's exact construction, so the
-        // subtitle track is bound to the player, not asserted.
-        let input = r#"{
-            "authorized": true,
-            "player": "mpv",
-            "headless": true,
-            "segments": [
-                {"source_order":1,"start_ms":2000,"end_ms":3000,"text":"x","translation":""}
-            ]
-        }"#;
-        let out = serve_track(input).unwrap();
-        assert_eq!(out["result"], "track_served");
-        assert_eq!(out["player"], "mpv");
-        assert_eq!(out["headless"], true);
-        assert_eq!(out["track"]["segments"], 1);
-        assert_eq!(out["track"]["language_invented"], false);
-        assert_eq!(out["synchronization"]["conversion"], "exact_integer_seconds_to_milliseconds");
-        assert!(out["submitted"]["player_argv"].as_bool().unwrap());
-        // No network access, no catalog mutation.
-        assert_eq!(out["network_access"], false);
-        assert_eq!(out["catalog_modified"], false);
+    fn serve_argv_binds_media_subtitle_demuxer_and_seek() {
+        // The launch argv names both admitted descriptors, selects the
+        // subtitle demuxer/type explicitly, and carries the requested seek.
+        let argv = serve_argv(
+            Player::Mpv,
+            "/proc/self/fd/9",
+            "/proc/self/fd/10",
+            SubtitleFormat::Srt,
+            7,
+            true,
+        );
+        assert_eq!(argv.last().unwrap(), "/proc/self/fd/9");
+        assert!(argv.iter().any(|arg| arg == "--sub-file=/proc/self/fd/10"));
+        assert!(argv.iter().any(|arg| arg == "--sub-demuxer=srt"));
+        assert!(argv.iter().any(|arg| arg == "--start=+7"));
+        assert!(argv.iter().any(|arg| arg == "--vo=null"));
+        let vlc = serve_argv(
+            Player::Vlc,
+            "/proc/self/fd/9",
+            "/proc/self/fd/10",
+            SubtitleFormat::Vtt,
+            0,
+            false,
+        );
+        assert_eq!(vlc.last().unwrap(), "/proc/self/fd/9");
+        assert!(vlc.iter().any(|arg| arg == "--sub-file=/proc/self/fd/10"));
+        assert!(vlc.iter().any(|arg| arg == "--sub-type=auto"));
+    }
+
+    #[test]
+    fn generated_segments_are_materialized_and_removed_after_use() {
+        // Without subtitle_path the segments are written through the reviewed
+        // formatter into the caller's private directory, identity-checked
+        // against the created inode, and removed when the prepared track drops.
+        let root = ServeTestRoot::new();
+        let segments = json!([
+            {"source_order":1,"start_ms":1000,"end_ms":2000,"text":"cue","translation":""}
+        ]);
+        let request = serve_request(&segments, &root);
+        let prepared = prepare_subtitle(&request)
+            .expect("generated subtitle")
+            .expect("prepared track");
+        assert_eq!(prepared.format(), SubtitleFormat::Srt);
+        let expected = export_srt(&segments).unwrap();
+        assert_eq!(prepared.identity().byte_length, expected.len() as u64);
+        assert_eq!(prepared.identity().sha256, digest(expected.as_bytes()));
+        assert!(prepared.verify_path_identity());
+        let names: Vec<_> = fs::read_dir(&root.0)
+            .expect("private directory")
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let subtitle_name = names
+            .iter()
+            .find(|name| name.to_string_lossy().starts_with(".buaa-replay-"))
+            .expect("materialized subtitle name");
+        let path = root.0.join(subtitle_name);
+        assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+        drop(prepared);
+        assert!(!path.exists(), "materialized subtitle outlived its use");
+    }
+
+    #[test]
+    fn generated_vtt_uses_the_requested_text_format() {
+        let root = ServeTestRoot::new();
+        let segments_value = json!([
+            {"source_order":1,"start_ms":1000,"end_ms":2000,"text":"cue","translation":""}
+        ]);
+        let segments = segments_value.as_array().unwrap();
+        let prepared = prepare_generated_subtitle(
+            root.0.to_str().unwrap(),
+            segments,
+            SubtitleFormat::Vtt,
+        )
+        .expect("generated vtt");
+        assert_eq!(prepared.format(), SubtitleFormat::Vtt);
+        let expected = export_vtt(&segments_value).unwrap();
+        assert_eq!(prepared.identity().byte_length, expected.len() as u64);
+        let names: Vec<_> = fs::read_dir(&root.0)
+            .expect("private directory")
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let name = names
+            .iter()
+            .find(|name| name.to_string_lossy().starts_with(".buaa-replay-"))
+            .expect("materialized subtitle name");
+        assert!(name.to_string_lossy().ends_with(".vtt"), "{name:?}");
+        assert_eq!(fs::read(root.0.join(name)).unwrap(), expected.as_bytes());
+    }
+
+    #[test]
+    fn supplied_subtitle_path_selects_format_without_rewriting() {
+        let root = ServeTestRoot::new();
+        let path = root.0.join("track.vtt");
+        let body = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\ncue\n";
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let request = ReplayInput {
+            authorized: true,
+            media: serde_json::from_value(json!({"path": "/tmp/serve-media.mp4"}))
+                .expect("media input"),
+            player: Player::Vlc,
+            headless: true,
+            subtitles: Some(SubtitleInput {
+                path: Some(path.to_str().unwrap().to_owned()),
+                segments: None,
+            }),
+            seek_seconds: 0,
+            max_seconds: 5,
+            private_dir: None,
+        };
+        let prepared = prepare_subtitle(&request)
+            .expect("supplied subtitle")
+            .expect("prepared track");
+        assert_eq!(prepared.format(), SubtitleFormat::Vtt);
+        assert_eq!(prepared.identity().byte_length, body.len() as u64);
+        assert!(prepared.verify_path_identity());
+        assert_eq!(fs::read(&path).unwrap(), body);
     }
 
     #[test]
@@ -961,6 +1380,7 @@ mod tests {
         let input = r#"{
             "authorized": false,
             "player": "mpv",
+            "media": {"path": "/tmp/media.mp4"},
             "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
         }"#;
         let err = serve_track(input).unwrap_err();
@@ -972,39 +1392,92 @@ mod tests {
         let input = r#"{
             "authorized": true,
             "player": "vlc",
+            "media": {"path": "/tmp/media.mp4"},
             "segments": []
         }"#;
         assert_eq!(serve_track(input).unwrap_err().code, "invalid_input");
     }
 
     #[test]
-    fn serve_track_refuses_a_missing_player() {
-        // A subtitle service without a player is meaningless.
-        let input = r#"{
+    fn serve_track_refuses_a_missing_player_or_media() {
+        // A subtitle service without a player, and a launch without media, are
+        // both meaningless: serde refuses the omitted required object.
+        let no_player = r#"{
             "authorized": true,
+            "media": {"path": "/tmp/media.mp4"},
             "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
         }"#;
-        assert_eq!(serve_track(input).unwrap_err().code, "invalid_input");
+        assert_eq!(serve_track(no_player).unwrap_err().code, "invalid_input");
+        let no_media = r#"{
+            "authorized": true,
+            "player": "mpv",
+            "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
+        }"#;
+        assert_eq!(serve_track(no_media).unwrap_err().code, "invalid_input");
     }
 
     #[test]
-    fn serve_track_exports_to_a_vtt_file() {
-        // A .vtt subtitle_path selects the VTT formatter; the track is
-        // representable in that bounded format before it is submitted.
-        let input = r#"{
+    fn serve_track_refuses_a_remote_media_url_and_unbounded_run() {
+        let remote = r#"{
             "authorized": true,
-            "player": "vlc",
-            "subtitle_path": "/tmp/out.vtt",
-            "segments": [
-                {"source_order":1,"start_ms":2000,"end_ms":3000,"text":"x","translation":""}
-            ]
+            "player": "mpv",
+            "media": {"url": "https://resource.msa.buaa.edu.cn/play/synthetic.mp4"},
+            "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
         }"#;
-        let out = serve_track(input).unwrap();
-        assert_eq!(out["track"]["format"], "vtt");
-        assert_eq!(out["player"], "vlc");
-        assert!(out["submitted"]["subtitle_argv"].as_bool().unwrap());
+        assert_eq!(serve_track(remote).unwrap_err().code, "unsupported");
+        let unbounded = r#"{
+            "authorized": true,
+            "player": "mpv",
+            "media": {"path": "/tmp/media.mp4"},
+            "max_seconds": 0,
+            "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
+        }"#;
+        assert_eq!(serve_track(unbounded).unwrap_err().code, "invalid_input");
     }
 
+    #[test]
+    fn serve_track_refuses_a_generated_track_without_private_directory() {
+        // With a real local media file admitted first, a generated track still
+        // requires private_dir; the refusal happens before any player launch.
+        let root = ServeTestRoot::new();
+        let media = root.0.join("media.mp4");
+        fs::write(&media, b"synthetic media").unwrap();
+        fs::set_permissions(&media, fs::Permissions::from_mode(0o600)).unwrap();
+        let input = json!({
+            "authorized": true,
+            "player": "mpv",
+            "media": {"path": media},
+            "segments": [{"source_order":1,"start_ms":0,"end_ms":1000,"text":"x","translation":""}]
+        });
+        assert_eq!(
+            serve_track(&input.to_string()).unwrap_err().code,
+            "invalid_input"
+        );
+    }
+
+    #[test]
+    fn serve_schema_requires_media_and_documents_unverified_rendering() {
+        let schema = serve_schema();
+        let required = schema["input"]["required"]
+            .as_array()
+            .expect("required list");
+        assert!(required.iter().any(|value| value == "media"));
+        assert!(required.iter().any(|value| value == "player"));
+        assert_eq!(
+            schema["output"]["properties"]["unverified"]["properties"]["subtitle_rendering"]
+                ["const"],
+            true
+        );
+        assert_eq!(
+            schema["output"]["properties"]["synchronization"]["properties"]["live_updates"]
+                ["const"],
+            "caller_responsibility"
+        );
+        assert_eq!(
+            schema["output"]["properties"]["type"]["const"],
+            "recording_subtitle_service"
+        );
+    }
 
     use super::*;
     use std::collections::BTreeMap;

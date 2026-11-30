@@ -1,13 +1,23 @@
-//! Offline physics-selection previews and operator-fixture replay.
+//! Offline physics-selection previews, a bounded local commit ledger and
+//! operator-fixture replay.
 //!
 //! No authenticated physics service is bound to this adapter, so this module
 //! performs no network access and creates no private state. It offers a
-//! deterministic selection preview and a replay of operator-supplied fixture
-//! bytes through the shared non-executing HTML admission helpers.
+//! deterministic selection preview, a confirmed-commit contract that admits a
+//! caller-owned idempotency key against a saved preview digest, and a replay
+//! of operator-supplied fixture bytes through the shared non-executing HTML
+//! admission helpers.
 //!
-//! Authentication, captcha, session, selection submission and withdrawal stay
-//! unsupported: no service contract is admitted for them, so no credential
-//! field is accepted, copied or retained. A fixture that carries credential,
+//! Authentication, captcha, session, remote selection submission and
+//! withdrawal stay unsupported: no service contract is admitted for them, so
+//! no credential field is accepted, copied or retained. The commit contract is
+//! local admission only: it re-validates the typed target, re-derives the
+//! saved preview digest from that target and refuses a key already present in
+//! the caller's ledger. It sends no request and observes no postcondition, so
+//! `remote_request` stays false, `commit_success` stays null and
+//! `service_identity` stays `unverified`. A withdrawal has no admitted wire
+//! shape, so a `drop` preview and commit carry their own digest and identity
+//! and fabricate no request body. A fixture that carries credential,
 //! session or challenge material, or one whose safety cannot be reviewed,
 //! keeps only its length and digest. Neither raw bytes nor parsed fields are
 //! echoed back, because an encoding is not a redaction. A control's inactive
@@ -42,6 +52,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use zeroize::Zeroizing;
 
@@ -273,9 +284,51 @@ fn json_sensitive(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// The direction of a selection intent. A `drop` has its own digest and
+/// identity but no admitted request body: only the local ledger admission is
+/// shared. The direction is part of the preview digest and of the idempotency
+/// key, so a select and a drop of the same slot are never the same commit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    #[default]
+    Select,
+    Drop,
+}
+
+impl Direction {
+    fn label(self) -> &'static str {
+        match self {
+            Direction::Select => "select",
+            Direction::Drop => "drop",
+        }
+    }
+}
+
+/// The direction is a plain string; an object or array is not a direction.
+impl<'de> Deserialize<'de> for Direction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Probe;
+        impl<'de> Visitor<'de> for Probe {
+            type Value = Direction;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("\"select\" or \"drop\"")
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "select" => Ok(Direction::Select),
+                    "drop" => Ok(Direction::Drop),
+                    other => Err(<E as de::Error>::unknown_variant(other, &["select", "drop"])),
+                }
+            }
+        }
+        deserializer.deserialize_str(Probe)
+    }
+}
+
 /// A selection identity. Decoding is map-only: a positional sequence is not a
 /// selection.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 struct Selection {
     #[serde(rename = "type")]
     kind: u8,
@@ -284,6 +337,7 @@ struct Selection {
     experiment: String,
     weekday: String,
     period: String,
+    direction: Direction,
 }
 
 impl<'de> Deserialize<'de> for Selection {
@@ -295,6 +349,7 @@ impl<'de> Deserialize<'de> for Selection {
             "experiment",
             "weekday",
             "period",
+            "direction",
         ];
         struct Probe;
         impl<'de> Visitor<'de> for Probe {
@@ -309,6 +364,7 @@ impl<'de> Deserialize<'de> for Selection {
                 let mut experiment: Option<String> = None;
                 let mut weekday: Option<String> = None;
                 let mut period: Option<String> = None;
+                let mut direction: Option<Direction> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "type" => {
@@ -347,6 +403,12 @@ impl<'de> Deserialize<'de> for Selection {
                             }
                             period = Some(map.next_value()?);
                         }
+                        "direction" => {
+                            if direction.is_some() {
+                                return Err(<A::Error as de::Error>::duplicate_field("direction"));
+                            }
+                            direction = Some(map.next_value()?);
+                        }
                         other => {
                             return Err(<A::Error as de::Error>::unknown_field(other, FIELDS));
                         }
@@ -363,6 +425,7 @@ impl<'de> Deserialize<'de> for Selection {
                         .ok_or_else(|| <A::Error as de::Error>::missing_field("weekday"))?,
                     period: period
                         .ok_or_else(|| <A::Error as de::Error>::missing_field("period"))?,
+                    direction: direction.unwrap_or_default(),
                 })
             }
         }
@@ -391,7 +454,47 @@ impl Selection {
         }
         Ok(())
     }
+    /// The immutable preview. A `select` keeps the declared legacy page
+    /// convention: its path and form body are operator-supplied evidence, not
+    /// an executed or admitted request. A `drop` has no admitted wire shape, so
+    /// it declares no path, body or media type and carries its own digest.
     fn preview(&self) -> Value {
+        let digest = self.preview_digest();
+        match self.direction {
+            Direction::Select => {
+                let (path, body) = self.legacy_select_wire_convention();
+                json!({
+                    "selection": self,
+                    "direction": self.direction.label(),
+                    "method": "POST",
+                    "relative_path": path,
+                    "body": body,
+                    "content_type": "application/x-www-form-urlencoded",
+                    "preview_digest": digest,
+                    "executable": false,
+                    "source": "operator_supplied_selection",
+                    "service_identity": "unverified",
+                    "weekday_numbering": "unverified",
+                    "confirmation_authorizes_network": false,
+                })
+            }
+            Direction::Drop => json!({
+                "selection": self,
+                "direction": self.direction.label(),
+                "wire_shape": "unverified",
+                "preview_digest": digest,
+                "executable": false,
+                "source": "operator_supplied_selection",
+                "service_identity": "unverified",
+                "weekday_numbering": "unverified",
+                "confirmation_authorizes_network": false,
+            }),
+        }
+    }
+    /// The path and form body of the legacy selection page. This is an
+    /// operator-supplied convention only; no withdrawal shape is inferred from
+    /// it.
+    fn legacy_select_wire_convention(&self) -> (String, String) {
         let path = format!(
             "elect.php?type={}&step=3&eid={}{}",
             self.kind, self.eid_prefix, self.week
@@ -400,20 +503,31 @@ impl Selection {
             "Result={}{}{}{}",
             self.experiment, self.week, self.weekday, self.period
         );
-        let digest = hash(format!("physics-offline-preview-v2\n{path}\n{body}\n").as_bytes());
-        json!({
-            "selection": self,
-            "method": "POST",
-            "relative_path": path,
-            "body": body,
-            "content_type": "application/x-www-form-urlencoded",
-            "preview_digest": digest,
-            "executable": false,
-            "source": "operator_supplied_selection",
-            "service_identity": "unverified",
-            "weekday_numbering": "unverified",
-            "confirmation_authorizes_network": false,
-        })
+        (path, body)
+    }
+    /// The immutable preview digest, re-derived from the typed intent alone. A
+    /// select keeps the v2 derivation over the legacy path and body, so a saved
+    /// select digest stays valid. A drop binds the same typed identity under its
+    /// own domain because no withdrawal body is admitted.
+    fn preview_digest(&self) -> String {
+        match self.direction {
+            Direction::Select => {
+                let (path, body) = self.legacy_select_wire_convention();
+                hash(format!("physics-offline-preview-v2\n{path}\n{body}\n").as_bytes())
+            }
+            Direction::Drop => hash(
+                format!(
+                    "physics-offline-drop-preview-v1\n{}|{}|{}|{}|{}|{}\n",
+                    self.kind,
+                    self.eid_prefix,
+                    self.week,
+                    self.experiment,
+                    self.weekday,
+                    self.period,
+                )
+                .as_bytes(),
+            ),
+        }
     }
 }
 
@@ -458,6 +572,59 @@ impl<'de> Deserialize<'de> for ReplayKind {
     }
 }
 
+/// A saved, non-executable preview a caller confirmed. Both members are
+/// supplied by the caller and re-validated: this is the binding, not an
+/// authorization and not an observed remote state.
+struct SavedPreview {
+    selection: Selection,
+    preview_digest: String,
+}
+
+impl<'de> Deserialize<'de> for SavedPreview {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["selection", "preview_digest"];
+        struct Probe;
+        impl<'de> Visitor<'de> for Probe {
+            type Value = SavedPreview;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a saved physics preview object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SavedPreview, A::Error> {
+                let mut selection: Option<Selection> = None;
+                let mut preview_digest: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "selection" => {
+                            if selection.is_some() {
+                                return Err(<A::Error as de::Error>::duplicate_field("selection"));
+                            }
+                            selection = Some(map.next_value()?);
+                        }
+                        "preview_digest" => {
+                            if preview_digest.is_some() {
+                                return Err(<A::Error as de::Error>::duplicate_field(
+                                    "preview_digest",
+                                ));
+                            }
+                            preview_digest = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(<A::Error as de::Error>::unknown_field(other, FIELDS));
+                        }
+                    }
+                }
+                Ok(SavedPreview {
+                    selection: selection
+                        .ok_or_else(|| <A::Error as de::Error>::missing_field("selection"))?,
+                    preview_digest: preview_digest
+                        .ok_or_else(|| <A::Error as de::Error>::missing_field("preview_digest"))?,
+                })
+            }
+        }
+        deserializer.deserialize_map(Probe)
+    }
+}
+
 /// A request envelope. Decoding is map-only, and an unknown field is refused
 /// at its key, so a rejected credential value is never materialized.
 struct Request {
@@ -467,10 +634,18 @@ struct Request {
     kind: Option<ReplayKind>,
     content_type: Option<String>,
     data: Option<String>,
+    preview: Option<SavedPreview>,
+    target: Option<Selection>,
+    previous_ledger: Vec<String>,
+    reconfirm: bool,
     has_selection: bool,
     has_kind: bool,
     has_content_type: bool,
     has_data: bool,
+    has_preview: bool,
+    has_target: bool,
+    has_previous_ledger: bool,
+    has_reconfirm: bool,
 }
 
 impl<'de> Deserialize<'de> for Request {
@@ -482,6 +657,10 @@ impl<'de> Deserialize<'de> for Request {
             "kind",
             "content_type",
             "data",
+            "preview",
+            "target",
+            "previous_ledger",
+            "reconfirm",
         ];
         struct Probe;
         impl<'de> Visitor<'de> for Probe {
@@ -496,10 +675,18 @@ impl<'de> Deserialize<'de> for Request {
                 let mut kind: Option<ReplayKind> = None;
                 let mut content_type: Option<String> = None;
                 let mut data: Option<String> = None;
+                let mut preview: Option<SavedPreview> = None;
+                let mut target: Option<Selection> = None;
+                let mut previous_ledger: Vec<String> = Vec::new();
+                let mut reconfirm = false;
                 let mut has_selection = false;
                 let mut has_kind = false;
                 let mut has_content_type = false;
                 let mut has_data = false;
+                let mut has_preview = false;
+                let mut has_target = false;
+                let mut has_previous_ledger = false;
+                let mut has_reconfirm = false;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "operation" => {
@@ -544,6 +731,36 @@ impl<'de> Deserialize<'de> for Request {
                             has_data = true;
                             data = map.next_value::<Option<String>>()?;
                         }
+                        "preview" => {
+                            if has_preview {
+                                return Err(<A::Error as de::Error>::duplicate_field("preview"));
+                            }
+                            has_preview = true;
+                            preview = map.next_value::<Option<SavedPreview>>()?;
+                        }
+                        "target" => {
+                            if has_target {
+                                return Err(<A::Error as de::Error>::duplicate_field("target"));
+                            }
+                            has_target = true;
+                            target = map.next_value::<Option<Selection>>()?;
+                        }
+                        "previous_ledger" => {
+                            if has_previous_ledger {
+                                return Err(<A::Error as de::Error>::duplicate_field(
+                                    "previous_ledger",
+                                ));
+                            }
+                            has_previous_ledger = true;
+                            previous_ledger = map.next_value::<Vec<String>>()?;
+                        }
+                        "reconfirm" => {
+                            if has_reconfirm {
+                                return Err(<A::Error as de::Error>::duplicate_field("reconfirm"));
+                            }
+                            has_reconfirm = true;
+                            reconfirm = map.next_value::<bool>()?;
+                        }
                         other => {
                             return Err(<A::Error as de::Error>::unknown_field(other, FIELDS));
                         }
@@ -558,10 +775,18 @@ impl<'de> Deserialize<'de> for Request {
                     kind,
                     content_type,
                     data,
+                    preview,
+                    target,
+                    previous_ledger,
+                    reconfirm,
                     has_selection,
                     has_kind,
                     has_content_type,
                     has_data,
+                    has_preview,
+                    has_target,
+                    has_previous_ledger,
+                    has_reconfirm,
                 })
             }
         }
@@ -576,12 +801,118 @@ impl Request {
         let refused = (self.has_selection && !allowed.contains(&"selection"))
             || (self.has_kind && !allowed.contains(&"kind"))
             || (self.has_content_type && !allowed.contains(&"content_type"))
-            || (self.has_data && !allowed.contains(&"data"));
+            || (self.has_data && !allowed.contains(&"data"))
+            || (self.has_preview && !allowed.contains(&"preview"))
+            || (self.has_target && !allowed.contains(&"target"))
+            || (self.has_previous_ledger && !allowed.contains(&"previous_ledger"))
+            || (self.has_reconfirm && !allowed.contains(&"reconfirm"));
         if refused {
             return Err(invalid());
         }
         Ok(())
     }
+}
+
+/// Whether a string is a lowercase SHA-256 digest. A ledger entry and a saved
+/// preview digest are opaque keys, never credentials.
+fn sha256_hex(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Evidence basis for a confirmed offline commit: the caller-confirmed preview
+/// digest was re-derived from the separately supplied typed target, the target
+/// matched the saved preview selection, and the idempotency key was admitted
+/// through the caller-owned ledger. No remote request or postcondition is
+/// involved.
+const PHYSICS_COMMIT_OBSERVATION: &str = "the typed target was re-validated, the saved preview digest was re-derived from that target and matched, and the idempotency key was admitted through the caller-owned ledger; no remote request was sent and no selection postcondition was observed";
+
+/// Local duplicate admission for a caller-owned durable ledger. The caller must
+/// persist the returned key atomically before any future enabled commit,
+/// including uncertain outcomes. No network write is enabled by this module.
+fn admit_commit(
+    target: &Selection,
+    confirmed_digest: &str,
+    previous: &BTreeSet<String>,
+    reconfirm: bool,
+) -> Result<String, Error> {
+    let key = hash(
+        &serde_json::to_vec(&json!([
+            target.kind,
+            target.eid_prefix,
+            target.week,
+            target.experiment,
+            target.weekday,
+            target.period,
+            target.direction.label(),
+            confirmed_digest,
+        ]))
+        .map_err(|_| invalid())?,
+    );
+    if previous.contains(&key) && !reconfirm {
+        return Err(Error::new(
+            "duplicate_submission",
+            "explicit reconfirmation required for duplicate commit",
+        ));
+    }
+    Ok(key)
+}
+
+/// The confirmed, idempotent, offline commit contract. It re-validates the
+/// typed target, refuses a target that differs from the saved preview, refuses
+/// a digest drift against the caller-confirmed preview digest, and admits the
+/// derived idempotency key through the caller-owned ledger. No remote request is
+/// sent and no selection verdict is produced: `remote_request` stays false,
+/// `commit_success` stays null, the postcondition stays unknown and
+/// `service_identity` stays unverified, so a local admission is never a remote
+/// submission. A `drop` target is admitted the same way but declares no wire
+/// shape.
+fn commit_confirmed(
+    saved: &SavedPreview,
+    target: &Selection,
+    previous_ledger: &[String],
+    reconfirm: bool,
+) -> Result<Value, Error> {
+    saved.selection.validate()?;
+    target.validate()?;
+    if saved.selection != *target {
+        return Err(Error::new(
+            "identity_mismatch",
+            "identity_mismatch: the confirmed target differs from the saved preview selection",
+        ));
+    }
+    if !sha256_hex(&saved.preview_digest) || previous_ledger.iter().any(|key| !sha256_hex(key)) {
+        return Err(invalid());
+    }
+    if target.preview_digest() != saved.preview_digest {
+        return Err(Error::new(
+            "digest_mismatch",
+            "digest_mismatch: the typed target no longer matches the saved preview digest",
+        ));
+    }
+    let ledger: BTreeSet<String> = previous_ledger.iter().cloned().collect();
+    let key = admit_commit(target, &saved.preview_digest, &ledger, reconfirm)?;
+    Ok(json!({
+        "schema_version": 1,
+        "type": "physics_experiment",
+        "result": "commit_admitted",
+        "commit_scope": "caller_owned_ledger_admission_only",
+        "direction": target.direction.label(),
+        "target": target,
+        "confirmed_digest": saved.preview_digest,
+        "idempotency_key": key,
+        "reconfirmed": reconfirm,
+        "remote_request": false,
+        "commit_success": null,
+        "postcondition": "unknown",
+        "service_identity": "unverified",
+        "wire_shape": "unverified",
+        "network_request_performed": false,
+        "requests_sent": 0,
+        "evidence_basis": PHYSICS_COMMIT_OBSERVATION,
+    }))
 }
 
 /// Active document text for business parsing. Inline markup keeps its
@@ -1275,33 +1606,50 @@ fn reference_privacy_hit(
                         return Err(());
                     }
                     // Match complete qualified names independently of DOM
-                    // attribute order; every original must be removed once.
-                    let mut attributes =
-                        std::collections::HashMap::with_capacity(a_element.attrs.len());
-                    for (name, value) in a_element.attrs.iter() {
-                        if attributes.insert(name.clone(), value.as_ref()).is_some() {
-                            return Err(());
-                        }
+                    // attribute order. Sorted vectors keep the reconciliation
+                    // bounded instead of worst-case linear: a duplicate
+                    // qualified name in either tree is its own refusal, and
+                    // every original attribute must be present exactly once.
+                    let mut expected: Vec<(QualName, &str)> = a_element
+                        .attrs
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.as_ref()))
+                        .collect();
+                    expected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                    if expected.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                        return Err(());
                     }
+                    let mut observed: Vec<(
+                        QualName,
+                        Zeroizing<String>,
+                        Zeroizing<String>,
+                        Zeroizing<String>,
+                    )> = Vec::with_capacity(b_element.attrs.len());
                     for (name, value) in b_element.attrs.iter() {
                         let local = unmark(name.local.as_ref(), marker, &mut counts)?;
                         let mut key = name.clone();
                         key.local = local.as_str().into();
-                        let expected = attributes.remove(&key).ok_or(())?;
                         let (clean, projected) =
                             provenance_value(value.as_ref(), marker, &references, &mut counts)?;
-                        if expected != clean.as_str() {
+                        observed.push((key, clean, projected, local));
+                    }
+                    observed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                    if observed.len() != expected.len()
+                        || observed.windows(2).any(|pair| pair[0].0 == pair[1].0)
+                    {
+                        return Err(());
+                    }
+                    for (index, (key, clean, projected, local)) in observed.iter().enumerate() {
+                        let (expected_key, expected_value) = &expected[index];
+                        if expected_key != key || *expected_value != clean.as_str() {
                             return Err(());
                         }
                         if !(exclude_fallback && in_fallback(a)) {
                             attribute_matcher.reset();
-                            attribute_matcher.feed(&local, marker)?;
-                            attribute_matcher.feed(&projected, marker)?;
+                            attribute_matcher.feed(local.as_str(), marker)?;
+                            attribute_matcher.feed(projected.as_str(), marker)?;
                             attribute_hit |= attribute_matcher.hit;
                         }
-                    }
-                    if !attributes.is_empty() {
-                        return Err(());
                     }
                 }
                 (Node::Comment(a_comment), Node::Comment(b_comment)) => {
@@ -1580,7 +1928,7 @@ fn unsupported() -> Value {
         "schema_version": 1,
         "type": "physics_experiment",
         "result": "unsupported",
-        "reason": "Authentication, captcha, session operations, selection and withdrawal have no independently admitted service contract in this adapter. No service-equivalence probe, transport, private state or governor mutation is implemented. Offline previews do not authorize submission.",
+        "reason": "Authentication, captcha, session operations, remote selection submission and withdrawal have no independently admitted service contract in this adapter. No service-equivalence probe, transport, private state or governor mutation is implemented. The bounded offline commit only admits a caller-owned idempotency key: it sends no request and observes no postcondition. Offline previews and local admission do not authorize remote submission.",
         "network_request_performed": false,
         "requests_sent": 0,
         "confirmation_available": false,
@@ -1593,9 +1941,18 @@ fn capability() -> Value {
         "type": "physics_experiment",
         "result": "capability",
         "online_execution_enabled": false,
-        "support": ["offline_selection_preview", "operator_fixture_html_replay"],
+        "support": [
+            "offline_selection_preview",
+            "offline_confirmed_commit_ledger",
+            "operator_fixture_html_replay",
+        ],
         "authentication": "unsupported",
         "selection_submission": "unsupported",
+        "withdrawal": "unsupported",
+        "commit": "caller_owned_ledger_admission_only",
+        "commit_remote_request": false,
+        "postcondition": "unknown",
+        "service_identity": "unverified",
         "reference": {
             "capability": "physics-reference",
             "status": "implemented_in_a_separate_module",
@@ -1936,6 +2293,20 @@ pub fn run(input: &str, _online: bool) -> Result<Value, Error> {
                 let data = request.data.ok_or_else(invalid)?;
                 replay(kind, &data, request.content_type.as_deref())
             }
+            "commit" => {
+                // The saved preview binding and the typed target are supplied
+                // separately: the digest is re-derived from the target, never
+                // trusted from the saved preview alone.
+                request.allow_only(&["preview", "target", "previous_ledger", "reconfirm"])?;
+                let saved = request.preview.ok_or_else(invalid)?;
+                let target = request.target.ok_or_else(invalid)?;
+                commit_confirmed(
+                    &saved,
+                    &target,
+                    &request.previous_ledger,
+                    request.reconfirm,
+                )
+            }
             "options" | "submit" | "captcha" | "resume" | "login" | "verify_session"
             | "logout_preview" | "logout" | "withdraw" => {
                 request.allow_only(&[])?;
@@ -1959,6 +2330,40 @@ pub fn schema() -> Value {
             "experiment": {"type": "string", "pattern": "^[0-9]{4}$"},
             "weekday": {"type": "string", "pattern": "^[0-9]$"},
             "period": {"enum": ["1", "2", "3"]},
+            "direction": {
+                "enum": ["select", "drop"],
+                "default": "select",
+                "description": "A drop declares its own digest and identity and no admitted request body; only the local ledger admission is shared.",
+            },
+        },
+    });
+    let preview_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "selection",
+            "direction",
+            "preview_digest",
+            "executable",
+            "source",
+            "service_identity",
+            "weekday_numbering",
+            "confirmation_authorizes_network",
+        ],
+        "properties": {
+            "selection": selection.clone(),
+            "direction": {"enum": ["select", "drop"]},
+            "method": {"enum": ["POST", null], "description": "Select previews only: the declared legacy page convention. No request is made."},
+            "relative_path": {"type": ["string", "null"]},
+            "body": {"type": ["string", "null"]},
+            "content_type": {"type": ["string", "null"]},
+            "preview_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "executable": {"const": false},
+            "source": {"const": "operator_supplied_selection"},
+            "service_identity": {"enum": ["unverified"]},
+            "weekday_numbering": {"enum": ["unverified"]},
+            "wire_shape": {"enum": ["unverified"], "description": "A drop preview declares no admitted request shape."},
+            "confirmation_authorizes_network": {"const": false},
         },
     });
     let branch = |operation: &str, action: Value, required: Value, extra: Value| {
@@ -1972,16 +2377,30 @@ pub fn schema() -> Value {
     };
     json!({
         "schema_version": 1,
-        "description": "Offline-only selection preview and operator-fixture replay. Every request and every selection is a JSON object; positional sequences are refused. No online acceptance, authentication or credential field exists. Privacy scans include inactive text and controls, and a consumed character reference's own output cannot split a private marker; provenance ambiguity or bound overflow stays unreviewed instead of authorizing disclosure. Fallback markup that is never parsed as controls stays unreviewed. Private or unreviewed fixtures withhold originals and parsed fields. Supplied MIME must be text/html with valid quote-aware parameters; XHTML and unknown types remain unreviewed. An absent charset or Content-Type selects the legacy GBK HTML-fixture convention; supported explicit UTF-8/GBK labels are honoured, while conflicting or malformed declarations fail closed.",
+        "description": "Offline-only selection preview, bounded local commit-ledger admission and operator-fixture replay. A commit supplies the saved preview selection and digest separately from a typed target; the digest is re-derived from that target, a target or digest mismatch is refused, and a ledger duplicate requires explicit reconfirmation. A drop preview and commit carry their own digest and declare no admitted wire body. Every request and every selection is a JSON object; positional sequences are refused. No online acceptance, authentication or credential field exists. Privacy scans include inactive text and controls, and a consumed character reference's own output cannot split a private marker; provenance ambiguity or bound overflow stays unreviewed instead of authorizing disclosure. Fallback markup that is never parsed as controls stays unreviewed. Private or unreviewed fixtures withhold originals and parsed fields. Supplied MIME must be text/html with valid quote-aware parameters; XHTML and unknown types remain unreviewed. An absent charset or Content-Type selects the legacy GBK HTML-fixture convention; supported explicit UTF-8/GBK labels are honoured, while conflicting or malformed declarations fail closed.",
         "input": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "oneOf": [
                 branch("physics-select", json!({"const": "capability"}), json!(["operation", "action"]), json!({})),
-                branch("physics-select", json!({"const": "preview"}), json!(["operation", "action", "selection"]), json!({"selection": selection})),
+                branch("physics-select", json!({"const": "preview"}), json!(["operation", "action", "selection"]), json!({"selection": selection.clone()})),
                 branch("physics-select", json!({"const": "replay"}), json!(["operation", "action", "kind", "data"]), json!({
                     "kind": {"enum": ["groups", "verdict"]},
                     "data": {"type": "string", "contentEncoding": "base64", "maxLength": MAX_ENCODED_DATA, "description": "An encoded fixture longer than this is refused before it is decoded."},
                     "content_type": {"type": ["string", "null"], "description": "Missing and null both mean that no Content-Type was supplied."},
+                })),
+                branch("physics-select", json!({"const": "commit"}), json!(["operation", "action", "preview", "target"]), json!({
+                    "preview": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["selection", "preview_digest"],
+                        "properties": {
+                            "selection": selection.clone(),
+                            "preview_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                        },
+                    },
+                    "target": selection.clone(),
+                    "previous_ledger": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "default": []},
+                    "reconfirm": {"type": "boolean", "default": false},
                 })),
                 branch("physics-select", json!({"enum": ["options", "submit", "captcha", "resume", "login", "verify_session", "logout_preview", "logout", "withdraw"]}), json!(["operation", "action"]), json!({})),
             ],
@@ -1992,8 +2411,22 @@ pub fn schema() -> Value {
             "properties": {
                 "schema_version": {"const": 1},
                 "type": {"type": "string"},
-                "result": {"enum": ["capability", "preview", "parsed", "degraded", "unsupported"]},
+                "result": {"enum": ["capability", "preview", "commit_admitted", "parsed", "degraded", "unsupported"]},
                 "network_request_performed": {"const": false},
+                "preview": preview_schema,
+                "target": selection,
+                "commit_scope": {"const": "caller_owned_ledger_admission_only"},
+                "direction": {"enum": ["select", "drop"]},
+                "confirmed_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Commit results only: the saved preview digest re-derived from the typed target."},
+                "idempotency_key": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Commit results only: the caller-owned ledger key to persist atomically before a future enabled commit."},
+                "reconfirmed": {"type": "boolean"},
+                "remote_request": {"const": false},
+                "commit_success": {"type": "null"},
+                "postcondition": {"enum": ["unknown"]},
+                "service_identity": {"enum": ["unverified"]},
+                "wire_shape": {"enum": ["unverified"]},
+                "requests_sent": {"type": "integer", "minimum": 0},
+                "evidence_basis": {"type": "string"},
                 "kind": {"enum": ["groups", "verdict"], "description": "Replay results only: the reduction the fixture was submitted for, so a parsed or degraded body keeps its source identity."},
                 "data": {"type": ["object", "null"], "description": "Replay results only: parsed reduction facts, null when the body is withheld or unparsed."},
                 "fallback_reason": {"type": ["string", "null"], "description": "Replay results only: null for a parsed body."},
@@ -3079,5 +3512,264 @@ mod tests {
             },
         });
         assert!(run(&numeric_week.to_string(), false).is_err());
+    }
+
+    fn selection_json(direction: Option<&str>) -> Value {
+        let mut selection = json!({
+            "type": 0,
+            "eid_prefix": "exp",
+            "week": "01",
+            "experiment": "1011",
+            "weekday": "1",
+            "period": "2",
+        });
+        if let Some(direction) = direction {
+            selection["direction"] = json!(direction);
+        }
+        selection
+    }
+
+    fn preview_for(selection: &Value) -> Value {
+        let request = json!({
+            "operation": "physics-select",
+            "action": "preview",
+            "selection": selection,
+        });
+        run(&request.to_string(), false).unwrap()["preview"].clone()
+    }
+
+    /// The two members a caller persists from a preview. The rest of the
+    /// preview output is documentary and is re-derived on commit.
+    fn binding(preview: &Value) -> Value {
+        json!({
+            "selection": preview["selection"].clone(),
+            "preview_digest": preview["preview_digest"].clone(),
+        })
+    }
+
+    fn commit_request(
+        binding: &Value,
+        target: &Value,
+        ledger: &[String],
+        reconfirm: bool,
+    ) -> String {
+        json!({
+            "operation": "physics-select",
+            "action": "commit",
+            "preview": binding,
+            "target": target,
+            "previous_ledger": ledger,
+            "reconfirm": reconfirm,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn commit_requires_the_saved_preview_binding() {
+        let target = selection_json(None);
+        let missing = json!({
+            "operation": "physics-select",
+            "action": "commit",
+            "target": target,
+        });
+        assert_eq!(
+            run(&missing.to_string(), false).unwrap_err().code,
+            "invalid_input"
+        );
+        // A saved selection without its digest is not a binding.
+        let incomplete = json!({
+            "operation": "physics-select",
+            "action": "commit",
+            "preview": {"selection": target},
+            "target": target,
+        });
+        assert_eq!(
+            run(&incomplete.to_string(), false).unwrap_err().code,
+            "invalid_input"
+        );
+        // A digest that is not a canonical lowercase SHA-256 is refused.
+        let malformed = json!({
+            "operation": "physics-select",
+            "action": "commit",
+            "preview": {"selection": target, "preview_digest": "not-a-digest"},
+            "target": target,
+        });
+        assert_eq!(
+            run(&malformed.to_string(), false).unwrap_err().code,
+            "invalid_input"
+        );
+        // A commit member is refused on an action that does not define it.
+        let leaked = json!({
+            "operation": "physics-select",
+            "action": "preview",
+            "selection": target,
+            "target": target,
+        });
+        assert_eq!(
+            run(&leaked.to_string(), false).unwrap_err().code,
+            "invalid_input"
+        );
+    }
+
+    #[test]
+    fn commit_rejects_digest_drift_and_target_mismatch() {
+        let target = selection_json(None);
+        let saved = preview_for(&target);
+        let mut other = target.clone();
+        other["experiment"] = json!("1021");
+        let other_preview = preview_for(&other);
+        let other_binding = binding(&other_preview);
+        // A digest saved for a different experiment cannot be re-derived from
+        // this typed target.
+        let drifted = json!({
+            "selection": target,
+            "preview_digest": other_binding["preview_digest"].clone(),
+        });
+        let error = run(&commit_request(&drifted, &target, &[], false), false).unwrap_err();
+        assert_eq!(error.code, "digest_mismatch");
+        // The typed target must be the one the saved preview bound.
+        let error = run(
+            &commit_request(&other_binding, &target, &[], false),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "identity_mismatch");
+        // The genuinely bound pair is admitted, and the digest is echoed from
+        // the re-derivation rather than trusted from the saved object alone.
+        let admitted = run(
+            &commit_request(&binding(&saved), &target, &[], false),
+            false,
+        )
+        .unwrap();
+        assert_eq!(admitted["confirmed_digest"], saved["preview_digest"]);
+        assert_eq!(admitted["result"], "commit_admitted");
+    }
+
+    #[test]
+    fn commit_ledger_refuses_duplicate_key_until_reconfirmed() {
+        let target = selection_json(None);
+        let saved = preview_for(&target);
+        let binding = binding(&saved);
+        let first = run(&commit_request(&binding, &target, &[], false), false).unwrap();
+        let key = first["idempotency_key"].as_str().unwrap().to_string();
+        assert_eq!(key.len(), 64);
+        assert!(
+            key.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        // A key the caller's own ledger already holds is refused.
+        let duplicate = run(
+            &commit_request(&binding, &target, std::slice::from_ref(&key), false),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(duplicate.code, "duplicate_submission");
+        // Explicit reconfirmation admits the same key, like an enrol commit.
+        let reconfirmed = run(
+            &commit_request(&binding, &target, std::slice::from_ref(&key), true),
+            false,
+        )
+        .unwrap();
+        assert_eq!(reconfirmed["idempotency_key"], key);
+        assert_eq!(reconfirmed["reconfirmed"], true);
+        assert!(reconfirmed["commit_success"].is_null());
+        // A ledger entry that is not a key is malformed input.
+        let malformed = run(
+            &commit_request(&binding, &target, &["not-a-key".to_string()], false),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(malformed.code, "invalid_input");
+    }
+
+    #[test]
+    fn drop_has_its_own_digest_and_declares_no_wire_body() {
+        let select = selection_json(None);
+        let drop = selection_json(Some("drop"));
+        let select_preview = preview_for(&select);
+        let drop_preview = preview_for(&drop);
+        assert_eq!(select_preview["direction"], "select");
+        assert_eq!(drop_preview["direction"], "drop");
+        assert_ne!(
+            select_preview["preview_digest"],
+            drop_preview["preview_digest"]
+        );
+        // A drop has no admitted wire shape: nothing is fabricated.
+        assert!(drop_preview.get("method").is_none());
+        assert!(drop_preview.get("relative_path").is_none());
+        assert!(drop_preview.get("body").is_none());
+        assert!(drop_preview.get("content_type").is_none());
+        assert_eq!(drop_preview["wire_shape"], "unverified");
+        assert_eq!(drop_preview["executable"], false);
+        assert_eq!(drop_preview["confirmation_authorizes_network"], false);
+        let select_commit =
+            run(&commit_request(&binding(&select_preview), &select, &[], false), false).unwrap();
+        let drop_commit =
+            run(&commit_request(&binding(&drop_preview), &drop, &[], false), false).unwrap();
+        assert_ne!(
+            select_commit["idempotency_key"],
+            drop_commit["idempotency_key"]
+        );
+        assert_eq!(select_commit["direction"], "select");
+        assert_eq!(drop_commit["direction"], "drop");
+        for receipt in [&select_commit, &drop_commit] {
+            assert_eq!(receipt["remote_request"], false);
+            assert!(receipt["commit_success"].is_null());
+            assert_eq!(receipt["postcondition"], "unknown");
+            assert_eq!(receipt["service_identity"], "unverified");
+            assert_eq!(receipt["requests_sent"], 0);
+            assert_eq!(receipt["wire_shape"], "unverified");
+        }
+    }
+
+    #[test]
+    fn preview_stays_offline_and_replay_is_unchanged() {
+        let selection = selection_json(None);
+        let first = preview_for(&selection);
+        let second = preview_for(&selection);
+        assert_eq!(first["preview_digest"], second["preview_digest"]);
+        assert_eq!(first["executable"], false);
+        assert_eq!(first["confirmation_authorizes_network"], false);
+        assert_eq!(first["service_identity"], "unverified");
+        // A select preview keeps its declared legacy convention, and the two
+        // commits above confirm it is never executed.
+        assert_eq!(first["method"], "POST");
+        assert_eq!(first["relative_path"], "elect.php?type=0&step=3&eid=exp01");
+        let value = run(
+            &replay_request(
+                "verdict",
+                "恭喜你，选课成功！".as_bytes(),
+                Some("text/html; charset=utf-8"),
+            ),
+            false,
+        )
+        .unwrap();
+        assert_eq!(value["result"], "parsed");
+        assert_eq!(value["enrollment_verified"], false);
+        assert_eq!(value["online_acceptance"], false);
+    }
+
+    #[test]
+    fn attribute_reconciliation_is_order_independent_and_strict() {
+        let source = "<p data-b='&amp;two' data-a='&amp;one'>plain</p>";
+        let original = Html::parse_document(source);
+        assert_eq!(reference_privacy_hit(source, &original, false), Ok(false));
+        // The same attributes in another DOM order are the same set.
+        let reordered = "<p data-a='&amp;one' data-b='&amp;two'>plain</p>";
+        let reordered_original = Html::parse_document(reordered);
+        assert_eq!(
+            reference_privacy_hit(reordered, &reordered_original, false),
+            Ok(false)
+        );
+        assert_eq!(
+            reference_privacy_hit(source, &reordered_original, false),
+            Ok(false)
+        );
+        // An attribute present only on one side is a divergent set, not a
+        // partial match.
+        let different = Html::parse_document("<p data-c='&amp;three'>plain</p>");
+        assert!(reference_privacy_hit(source, &different, false).is_err());
+        let missing = Html::parse_document("<p data-a='&amp;one'>plain</p>");
+        assert!(reference_privacy_hit(source, &missing, false).is_err());
     }
 }

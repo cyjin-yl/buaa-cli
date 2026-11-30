@@ -816,8 +816,8 @@ pub fn schema() -> Value {
             "timetable_url": TIMETABLE_URL,
             "timetable_method": "POST form ZC=&XNXQDM={term}&XH=&XQDM=; success code is 1",
             "online_implemented": false,
-            "online_boundary": "This module does not create a parallel HTTP or authentication path. The governed live GSMIS reads run through 'buaa timetable session [--online]' (src/timetable.rs), which emits timetable_pg types under the shared governor; the kfdxnxqcx.do term list is not yet reachable online.",
-            "online_session": "buaa timetable session [--online] (xskb read; native or camoufox backend)"
+            "online_boundary": "This module does not create a parallel HTTP or authentication path. The governed live GSMIS reads run through 'buaa timetable session [--online]' (src/timetable.rs), which emits timetable_pg types under the shared governor: read operation xskb performs one loadXskbData.do read and read operation terms performs one kfdxnxqcx.do term-list read, each bounded to a single request and screened like every other session response.",
+            "online_session": "buaa timetable session [--online] (xskb or terms read; native backend; camoufox backend performs only xskb)"
         },
         "input": {
             "type": "object",

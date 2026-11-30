@@ -3,17 +3,19 @@
 //! document previews instead of text. Never executes scripts or fetches hints.
 
 use super::{
-    ListQuery, ListingDocument, ListingEntry, MAX_BODY_PARAGRAPHS, MAX_ENTRIES, MAX_HREF, MAX_HTML,
-    MAX_PARAGRAPH, MAX_TEXT, advertised_page_url, college_html, declared_jsp_attachment_hints,
-    element_text, entry_in_scope, failed_contract, inert_element, invalid_article, invalid_document,
-    invalid_list, is_http, parse_iso_date, retrieval, unavailable,
-    viewer::{self, validate_pdf},
+    DocumentInput, ListQuery, ListingDocument, ListingEntry, MAX_BODY_PARAGRAPHS, MAX_ENTRIES,
+    MAX_HREF, MAX_HTML, MAX_PARAGRAPH, MAX_TEXT, advertised_page_url, college_html,
+    declared_jsp_attachment_hints, element_text, entry_in_scope, failed_contract, inert_element,
+    invalid_article, invalid_document, invalid_list, is_http, parse_iso_date, retrieval,
+    unavailable,
+    viewer::{
+        self, DocumentKind, declared_hint_target, document_receipt, validate_declared_document,
+    },
 };
 use crate::net::{
     ArchiveClient, CacheMode, Error, Response, SCSE_NOTICES_URL, SCSE_ROOT_URL,
     cms_pdf_path_allowed, scse_path_allowed,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::NaiveDateTime;
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
@@ -346,8 +348,11 @@ fn declared_pdf(document: &Html, article: &Url) -> Result<Option<Url>, Error> {
     Ok(selected)
 }
 
-pub(super) fn document(mode: CacheMode, article_url: &str) -> Result<Value, Error> {
-    let article = resolve_article(article_url).map_err(|_| invalid_document())?;
+pub(super) fn document(mode: CacheMode, input: &DocumentInput) -> Result<Value, Error> {
+    let article = resolve_article(&input.article_url).map_err(|_| invalid_document())?;
+    if input.source_page.is_some() {
+        return Err(invalid_document());
+    }
     // Resolve against the retained article snapshot. An operator may refresh
     // that article separately; document --refresh revalidates only its PDF.
     let source_mode = if mode == CacheMode::Revalidate {
@@ -356,29 +361,59 @@ pub(super) fn document(mode: CacheMode, article_url: &str) -> Result<Value, Erro
         mode
     };
     let client = ArchiveClient::open_scse(source_mode)?;
-    let (document_url, source) = client.get(&article, false, |response| {
-        let declared = declared_pdf(&html(&response.body)?, &article)?.ok_or_else(|| {
+    let (document_url, kind, source) =
+        client.get(&article, false, |response| {
+            let parsed = html(&response.body)?;
+            Ok(document_target(&parsed, &article, input.attachment_ordinal)
+                .map(|(url, kind)| (url, kind, retrieval(response))))
+        })??;
+    client.with_cache_mode(mode).get(&document_url, true, |response| {
+        let validation = validate_declared_document(kind, response)?;
+        let receipt = document_receipt(&validation, response);
+        let relationship = if kind == DocumentKind::Pdf {
+            "original PDF declared by the source viewer; not a derived preview image"
+        } else {
+            "attachment link declared by the retained article; not a derived preview image and not an inferred path"
+        };
+        Ok(json!({
+            "schema_version":1,"type":"announcement_document","result":"source_document_bytes",
+            "publisher":PUBLISHER,"college":"scse","source_article":source,
+            "reference_policy":"retained_article_snapshot; refresh the article separately to discover a changed document declaration",
+            "relationship":relationship,
+            "document":receipt["document"].clone(),
+            "retrieval":receipt["retrieval"].clone(),
+            "verification":receipt["verification"].clone(),
+            "completeness":receipt["completeness"].clone(),
+        }))
+    })
+}
+
+/// Select the declared document target of a retained SCSE article. Without an
+/// ordinal the owned-viewer original PDF is used; an ordinal resolves the
+/// retained declared JSP attachment at that 1-based position.
+fn document_target(
+    document: &Html,
+    article: &Url,
+    attachment_ordinal: Option<u32>,
+) -> Result<(Url, DocumentKind), Error> {
+    let Some(ordinal) = attachment_ordinal else {
+        let declared = declared_pdf(document, article)?.ok_or_else(|| {
             failed_contract(
                 "article has no supported source-declared original PDF",
                 file!(),
                 line!(),
             )
         })?;
-        Ok((declared, retrieval(response)))
+        return Ok((declared, DocumentKind::Pdf));
+    };
+    let (hints, _) = declared_jsp_attachment_hints(document.root_element())?;
+    let hint = hints.get(ordinal as usize - 1).ok_or_else(|| {
+        Error::new(
+            "unsupported",
+            "retained SCSE article declares no attachment hint at the requested ordinal",
+        )
     })?;
-    client.with_cache_mode(mode).get(&document_url, true, |response| {
-        validate_pdf(response)?;
-        Ok(json!({
-            "schema_version":1,"type":"announcement_document","result":"source_document_bytes",
-            "publisher":PUBLISHER,"college":"scse","source_article":source,
-            "reference_policy":"retained_article_snapshot; refresh the article separately to discover a changed document declaration",
-            "relationship":"original PDF declared by the source viewer; not a derived preview image",
-            "document":{"media_type":"application/pdf","byte_length":response.body.len(),"sha256":response.sha256,"content_base64":STANDARD.encode(&response.body)},
-            "retrieval":retrieval(response),
-            "verification":{"hash_scope":"retrieved_document_bytes","pdf_framing_checked":true,"external_published_checksum_verified":false,"publisher_signature_verified":false,"document_safety_scan_performed":false},
-            "completeness":{"scope":"single_source_declared_pdf","other_attachments_fetched":false,"preview_images_fetched":false,"text_extracted":false,"ocr_performed":false},
-        }))
-    })
+    declared_hint_target(hint, article)
 }
 
 #[cfg(test)]
@@ -639,10 +674,44 @@ mod tests {
     fn login_html_and_truncated_pdf_are_not_retained_as_documents() {
         for body in ["<html>Not a document</html>", "%PDF-1.7\ntruncated"] {
             assert_eq!(
-                validate_pdf(&response(body)).unwrap_err().code,
+                viewer::validate_pdf(&response(body)).unwrap_err().code,
                 "unavailable"
             );
         }
+    }
+
+    #[test]
+    fn scse_document_ordinal_uses_only_declared_jsp_attachments() {
+        let article = Url::parse("https://scse.buaa.edu.cn/info/1099/42.htm").unwrap();
+        let pdf = "/__local/C/C7/70/AAAAAAAAAAAAAAAAAAAAAAAAAAA_BBBBBBBB_123.pdf";
+        let page = format!(
+            r#"<div class="d1"><p class="bt">Fixture policy</p></div><div class="v_news_content"><script>showVsbpdfIframe("{pdf}","100%");</script></div><ul><li><a href="/system/_content/download.jsp?urltype=news.DownloadAttachUrl&amp;owner=1&amp;wbfileid=one">Form.docx</a></li><li><a href="/system/_content/download.jsp?urltype=news.DownloadAttachUrl&amp;owner=1&amp;wbfileid=two">Slides.pptx</a></li></ul>"#
+        );
+        let parsed = html(page.as_bytes()).unwrap();
+
+        // Omitted ordinal keeps the source-viewer original PDF selection.
+        let (target, kind) = document_target(&parsed, &article, None).unwrap();
+        assert_eq!(kind, DocumentKind::Pdf);
+        assert_eq!(target.as_str(), article.join(pdf).unwrap().as_str());
+
+        // Ordinals resolve the declared JSP download links in source order.
+        let (target, kind) = document_target(&parsed, &article, Some(1)).unwrap();
+        assert_eq!(kind, DocumentKind::Docx);
+        assert_eq!(target.path(), "/system/_content/download.jsp");
+        assert_eq!(
+            target.query(),
+            Some("urltype=news.DownloadAttachUrl&owner=1&wbfileid=one")
+        );
+        let (_, kind) = document_target(&parsed, &article, Some(2)).unwrap();
+        assert_eq!(kind, DocumentKind::Pptx);
+
+        // Beyond the retained hints the command refuses; it never guesses.
+        assert_eq!(
+            document_target(&parsed, &article, Some(3))
+                .unwrap_err()
+                .code,
+            "unsupported"
+        );
     }
 
     #[test]

@@ -1,3 +1,22 @@
+## 2026-11-30: five more capabilities extended offline
+
+A second wave extended five capabilities that still had offline gaps. As
+before, no campus request, authentication or mutation was performed.
+
+| Capability | What is now implemented offline |
+| --- | --- |
+| `recordings` / `recordings-search` | `buaa recordings verify` hashes one operator-supplied local object (SHA-256 and byte length) against one catalog declaration, refusing symlinks, unsafe modes, multiple links, missing assets and ambiguous locators; a match reports `supplied_local_object_blob_verified` with `network_access: false` |
+| `recording-subtitle-service` | `buaa recordings subtitles serve` materializes a caller-supplied track as SRT or WebVTT in the caller's private directory and launches mpv/VLC against caller-supplied local media through replay's descriptor-isolation and seccomp boundary under a TERM-then-KILL bound, reporting the observed exit; rendering and synchronization stay unverified |
+| `physics-select` | `buaa physics-experiment commit` re-derives the saved preview digest from a separately supplied typed target, admits a caller-owned idempotency key with duplicate refusal unless reconfirmed, and gives `direction: drop` its own digest with no fabricated wire body; attribute reconciliation now sorts qualified-name/value vectors instead of hashing |
+| `announcements` | `document` accepts `attachment_ordinal` (1 to 32) selecting only a hint the retained article declared, and admits PDF, ZIP-family docx/xlsx/pptx/zip, OFD, UTF-8 text and compound-file doc/xls/ppt by container framing; non-PDF byte retrieval still stops at `egress_denied` |
+| `timetable-pg` | `timetable session` now takes an explicit `read.operation`: `xskb` for the timetable document and `terms` for one `kfdxnxqcx.do` term-list read, sharing the same lease, cookie screening, challenge detection and body bound |
+
+The wave-2 gate passed: locked offline build, all focused library and
+integration selections, `buaa capabilities` equal to `acceptance.json`, both
+new command entries present in `help`, and the full offline suite green.
+Three compile errors and one wrong test premise were found and fixed during
+integration rather than by the authors.
+
 ## 2026-11-28: ten partially implemented capabilities completed offline
 
 Ten capabilities that the manifest listed as pending or partial were
@@ -182,7 +201,7 @@ Error diagnosis: `service_attempt_failure` no longer masks real error codes.
 
 ### Server-side blockers remaining
 
-- **timetable-pg**: GSMIS `loadXskbData.do` returns HTTP 403 for this account
+- **timetable-pg**: GSMIS terms other than 20261 and the `kfdxnxqcx.do` term list remain unverified; the earlier `loadXskbData.do` 403 observation was superseded by the repaired 2026-11-17 native read
 - **boya**: `queryStudentSemesterCourseByPage` returns upstream business error
 
 ### Gates

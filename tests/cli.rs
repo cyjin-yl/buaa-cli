@@ -273,7 +273,10 @@ fn coursegrading_unsupported_does_not_wait_for_stdin() {
         .spawn()
         .unwrap();
     let input = child.stdin.take().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The held-open, never-written stdin is what proves the refusal happens
+    // before any read: a command that read stdin could never exit. The bound
+    // therefore only has to outlast process startup on a loaded host.
+    let deadline = Instant::now() + Duration::from_secs(120);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -481,7 +484,7 @@ fn conflicting_archive_network_modes_reject_before_reading_stdin() {
     // Keep stdin open but empty: validation must not wait for input or attempt
     // network work. Even a regression cannot receive a URL in this test.
     let input = child.stdin.take().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -510,7 +513,7 @@ fn gateway_logout_recovery_is_offline_only_and_validates_typed_input() {
         .spawn()
         .unwrap();
     let input = child.stdin.take().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();

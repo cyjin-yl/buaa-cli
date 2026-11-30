@@ -23,13 +23,14 @@
 //! A separate `session` entry point performs, on explicit authorization and
 //! `--online`, one in-memory CAS sign-on to the graduate timetable service
 //! followed by the current timetable application document, its
-//! student-context initialization and exactly one `loadXskbData.do`
-//! read in the same invocation. It
-//! never retries, refreshes or caches, and credential material never leaves
-//! the invocation. The GSMIS service re-issues its session cookie on the
-//! read; those declarations are absorbed into the invocation's in-memory
-//! jar and joined into the credential-echo screen, never persisted or
-//! replayed.
+//! student-context initialization and exactly one read in the same
+//! invocation. The read operation is explicit and bounded: `xskb` performs
+//! one `loadXskbData.do` timetable read, and `terms` performs one
+//! `kfdxnxqcx.do` term-list read. It never retries, refreshes or caches,
+//! and credential material never leaves the invocation. The GSMIS service
+//! re-issues its session cookie on the read; those declarations are
+//! absorbed into the invocation's in-memory jar and joined into the
+//! credential-echo screen, never persisted or replayed.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::blocking::{Client, Response};
@@ -531,7 +532,7 @@ fn error(code: &'static str, message: &'static str) -> Error {
 fn session_invalid() -> Error {
     error(
         "invalid_input",
-        "timetable session input does not match the xskb contract",
+        "timetable session input does not match the admitted read contract",
     )
 }
 
@@ -607,9 +608,29 @@ impl<'de> Deserialize<'de> for SessionInput {
     }
 }
 
+/// The one explicit read a session performs. `xskb` is the current timetable
+/// document; `terms` is the account's declared term list from
+/// `kfdxnxqcx.do`. Both are single, terminal reads under the same governor,
+/// safety screens and body bound; `terms` never claims access to any other
+/// term's timetable.
+pub(crate) enum ReadOperation {
+    Xskb { xnxqdm: String },
+    Terms,
+}
+
 struct SessionRead {
     enabled: bool,
-    xnxqdm: String,
+    operation: ReadOperation,
+}
+
+impl SessionRead {
+    /// The requested XNXQDM code, present only for the `xskb` read.
+    fn term(&self) -> Option<&str> {
+        match &self.operation {
+            ReadOperation::Xskb { xnxqdm } => Some(xnxqdm),
+            ReadOperation::Terms => None,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for SessionRead {
@@ -618,11 +639,18 @@ impl<'de> Deserialize<'de> for SessionRead {
         #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
         enum Raw {
             Xskb { enabled: bool, xnxqdm: String },
+            Terms { enabled: bool },
         }
-        let (enabled, xnxqdm) = match deserialize_object(deserializer)? {
-            Raw::Xskb { enabled, xnxqdm } => (enabled, xnxqdm),
-        };
-        Ok(Self { enabled, xnxqdm })
+        Ok(match deserialize_object(deserializer)? {
+            Raw::Xskb { enabled, xnxqdm } => Self {
+                enabled,
+                operation: ReadOperation::Xskb { xnxqdm },
+            },
+            Raw::Terms { enabled } => Self {
+                enabled,
+                operation: ReadOperation::Terms,
+            },
+        })
     }
 }
 
@@ -648,6 +676,19 @@ fn xskb_request(
         ("XH", ""),
         ("XQDM", ""),
     ])
+}
+
+/// The Camoufox helper implements only the `xskb` read. Refusing `terms`
+/// here happens before any governor lease, browser process or request, so a
+/// backend that cannot perform the read never performs part of it.
+fn backend_read_supported(backend: SessionBackend, read: &SessionRead) -> Result<(), Error> {
+    if backend == SessionBackend::Camoufox && matches!(read.operation, ReadOperation::Terms) {
+        return Err(error(
+            "unsupported",
+            "the camoufox backend implements only the xskb read; no request was sent",
+        ));
+    }
+    Ok(())
 }
 
 /// The live GSMIS application admits only its own student-context envelope.
@@ -2000,6 +2041,16 @@ fn camoufox_read(
     lease: RequestLease<'_>,
     read: CamoufoxRead,
 ) -> Result<Value, Error> {
+    // The helper performs only the xskb read; `session_with_network` refuses
+    // `terms` before this point, so an absent term means the request shape
+    // does not match the backend's contract.
+    let Some(term) = input.read.term() else {
+        settle_camoufox(lease, "unavailable", None, None, false)?;
+        return Err(error(
+            "unavailable",
+            "the camoufox helper implements only the xskb read",
+        ));
+    };
     let status = read.http_status;
     let retry_after = read.retry_after.as_deref();
     if read.schema_version != 1 || !(100..=599).contains(&status) {
@@ -2131,7 +2182,7 @@ fn camoufox_read(
                     || body_screening == BodyScreening::Unreviewable,
                 metadata_unreviewed: false,
             },
-            |body| crate::timetable_pg::parse_timetable(body, &input.read.xnxqdm),
+            |body| crate::timetable_pg::parse_timetable(body, term),
         );
         denied |= admission.denied;
         admission.output
@@ -2311,8 +2362,10 @@ fn camoufox_session(input_text: &str, input: &SessionInput) -> Result<Value, Err
 }
 
 /// One explicit in-memory CAS login to the graduate timetable service followed
-/// by student-context initialization and exactly one `loadXskbData.do` read. The session never persists, refreshes
-/// or retries; the issued cookie is used for the single read only.
+/// by student-context initialization and exactly one read: one
+/// `loadXskbData.do` timetable read (`xskb`) or one `kfdxnxqcx.do` term-list
+/// read (`terms`). The session never persists, refreshes or retries; the
+/// issued cookie is used for the single read only.
 pub fn session(input: &str, online: bool) -> Result<Value, Error> {
     session_with_network(input, online, || {
         Ok((
@@ -2338,8 +2391,10 @@ pub(crate) fn session_with_network(
     if !input.read.enabled {
         return Ok(with_provenance(json!({"result": "disabled"}), false));
     }
-    if !valid_term_code(&input.read.xnxqdm) {
-        return Err(session_invalid());
+    if let Some(term) = input.read.term() {
+        if !valid_term_code(term) {
+            return Err(session_invalid());
+        }
     }
     if !input.authorized {
         return Err(error(
@@ -2357,6 +2412,7 @@ pub(crate) fn session_with_network(
             "timetable sessions require explicit online permission; no authentication was attempted",
         ));
     }
+    backend_read_supported(input.backend, &input.read)?;
     if input.backend == SessionBackend::Camoufox {
         return camoufox_session(input_text, &input);
     }
@@ -2365,7 +2421,11 @@ pub(crate) fn session_with_network(
     let mut initialization_observed: Option<(u16, Option<String>, bool)> = None;
     let prepared = cas::authenticate_service(&mut lease, &client, CasService::Gsmis, credentials)
         .and_then(|mut session| {
-            let url = url::Url::parse(TIMETABLE_URL).map_err(|_| session_invalid())?;
+            let read_url = match &input.read.operation {
+                ReadOperation::Xskb { .. } => TIMETABLE_URL,
+                ReadOperation::Terms => crate::timetable_pg::TERM_URL,
+            };
+            let url = url::Url::parse(read_url).map_err(|_| session_invalid())?;
             let page_url = url::Url::parse(TIMETABLE_PAGE_URL).map_err(|_| session_invalid())?;
             let init_url = url::Url::parse(TIMETABLE_INIT_URL).map_err(|_| session_invalid())?;
             let (page_cookie, page_expiry) = session.cookie_header_for_transmission(&page_url)?;
@@ -2488,7 +2548,18 @@ pub(crate) fn session_with_network(
             let cookie = cookie.ok_or_else(|| {
                 error("auth_latched", "the initialized timetable session has no usable cookie")
             })?;
-            let builder = xskb_request(&client, cookie, &input.read.xnxqdm);
+            let builder = match &input.read.operation {
+                ReadOperation::Xskb { xnxqdm } => xskb_request(&client, cookie, xnxqdm),
+                // The term-list read posts no body: the endpoint, success
+                // code and row contract belong to `timetable_pg`; this is
+                // only the shared session transport.
+                ReadOperation::Terms => session_request(
+                    &client,
+                    crate::timetable_pg::TERM_URL,
+                    cookie,
+                    TIMETABLE_REFERER,
+                ),
+            };
             let mut request = builder
                 .timeout(std::time::Duration::from_secs(45))
                 .header("Accept-Encoding", "identity")
@@ -2664,8 +2735,15 @@ pub(crate) fn session_with_network(
             "timetable response exceeds bounded body limit",
         ))
     } else {
+        // The parsed type, the withheld/degraded type and the parser all bind
+        // to the one admitted operation; a term-list read can never be
+        // presented as a timetable and vice versa.
+        let output_type = match &input.read.operation {
+            ReadOperation::Xskb { .. } => "timetable_pg",
+            ReadOperation::Terms => "timetable_pg_terms",
+        };
         let admission = admit_read_body(
-            "timetable_pg",
+            output_type,
             status,
             content_type.as_deref(),
             &bytes,
@@ -2679,7 +2757,10 @@ pub(crate) fn session_with_network(
                     || issued_screening == BodyScreening::Unreviewable
                     || !issued.complete,
             },
-            |body| crate::timetable_pg::parse_timetable(body, &input.read.xnxqdm),
+            |body| match &input.read.operation {
+                ReadOperation::Xskb { xnxqdm } => crate::timetable_pg::parse_timetable(body, xnxqdm),
+                ReadOperation::Terms => crate::timetable_pg::parse_terms(body),
+            },
         );
         denied = admission.denied;
         Ok(admission.output)
@@ -2732,7 +2813,7 @@ pub fn schema() -> Value {
         }
     });
     schema["session"] = json!({
-        "description": "One explicit in-memory CAS login to GSMIS, one wdkbapp application document, one initXsxx.do student-context initialization and exactly one loadXskbData.do read; no persistence, refresh, retry or writes. Session cookies issued by the application and read responses are absorbed into the invocation-only jar and screened as credential material, never persisted or replayed.",
+        "description": "One explicit in-memory CAS login to GSMIS, one wdkbapp application document, one initXsxx.do student-context initialization and exactly one read: one loadXskbData.do timetable read (operation xskb) or one kfdxnxqcx.do term-list read (operation terms); no persistence, refresh, retry or writes. Session cookies issued by the application and read responses are absorbed into the invocation-only jar and screened as credential material, never persisted or replayed.",
         "input": {
             "type": "object",
             "additionalProperties": false,
@@ -2746,26 +2827,34 @@ pub fn schema() -> Value {
                 "read": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["operation", "enabled", "xnxqdm"],
+                    "required": ["operation", "enabled"],
+                    "oneOf": [
+                        {"properties": {"operation": {"const": "xskb"}}, "required": ["xnxqdm"]},
+                        {"properties": {"operation": {"const": "terms"}}, "not": {"required": ["xnxqdm"]}}
+                    ],
                     "properties": {
-                        "operation": {"const": "xskb"},
+                        "operation": {"enum": ["xskb", "terms"]},
                         "enabled": {"type": "boolean"},
-                        "xnxqdm": {"type": "string", "pattern": "^[0-9]{4}[123]$"}
+                        "xnxqdm": {"type": "string", "pattern": "^[0-9]{4}[123]$", "description": "Required by xskb only; not accepted by terms."}
                     }
                 }
             }
         },
         "intent": "LOGIN <username> timetable",
         "read_url": TIMETABLE_URL,
+        "terms_read_url": crate::timetable_pg::TERM_URL,
         "context_read_url": TIMETABLE_INIT_URL,
-        "read_method": "POST form ZC=&XNXQDM={term}&XH=&XQDM=",
-        "output": "timetable_pg parsed shape, or result degraded/fallback with raw_response_base64+raw_response_sha256+content_type+fallback_reason+http_status for a non-2xx, non-UTF-8 or unparsable body that clears the safety screens, or sensitive_response_withheld when credential/challenge/cookie material or an unreviewed body is detected, or result session_expired (evidence withheld) when the body is a recognized login denial and no rows are emitted; plus service, source, network_performed, write_operations_performed",
-        "validation": "object root only; disabled read performs no I/O; enabled read requires authorized=true, exact intent, xnxqdm of four ASCII digits followed by 1, 2 or 3 (the terminal parser's term rule) and --online before transport or admission"
+        "read_method": "POST form ZC=&XNXQDM={term}&XH=&XQDM= (operation xskb)",
+        "terms_read_method": "POST with no body; success code is 0; rows are datas.kfdxnxqcx.rows with totalSize == rows (operation terms)",
+        "output": "timetable_pg or timetable_pg_terms parsed shape, or result degraded/fallback with raw_response_base64+raw_response_sha256+content_type+fallback_reason+http_status for a non-2xx, non-UTF-8 or unparsable body that clears the safety screens, or sensitive_response_withheld when credential/challenge/cookie material or an unreviewed body is detected, or result session_expired (evidence withheld) when the body is a recognized login denial and no rows are emitted; plus service, source, network_performed, write_operations_performed",
+        "validation": "object root only; disabled read performs no I/O; enabled read requires authorized=true, exact intent and --online before transport or admission; xskb additionally requires xnxqdm of four ASCII digits followed by 1, 2 or 3 (the terminal parser's term rule) and terms accepts no xnxqdm"
     });
     schema["session"]["camoufox"] = json!({
         "selection": "Explicit backend=camoufox; native remains the default",
         "runtime": "Existing Python/Camoufox installation and a real display; no download or synthetic browser telemetry",
         "flow": "The real CAS guard and all GSMIS reads run inside one fresh strict-TLS browser context",
+        "read_operations": ["xskb"],
+        "terms": "not implemented by the Camoufox helper; operation terms with backend=camoufox is refused before any browser or governor work",
         "authentication_state_export": false,
         "cookies_or_storage_exported": false,
         "automatic_retry_or_fallback": false
@@ -3229,6 +3318,14 @@ mod session_tests {
         })
     }
 
+    /// The same synthetic session with the `terms` read selected. It carries
+    /// no XNXQDM: the term-list read declares no target term.
+    fn terms_session_input() -> Value {
+        let mut input = session_input();
+        input["read"] = json!({"operation": "terms", "enabled": true});
+        input
+    }
+
     #[test]
     fn browser_backend_requires_an_explicit_typed_selection() {
         let input: SessionInput =
@@ -3347,6 +3444,10 @@ mod session_tests {
             (json!("xskb"), "non-object read"),
             (
                 json!({"operation": "terms", "enabled": true, "xnxqdm": "20261"}),
+                "xskb-only field on terms",
+            ),
+            (
+                json!({"operation": "semester", "enabled": true}),
                 "unknown operation",
             ),
             (
@@ -3362,6 +3463,60 @@ mod session_tests {
             .unwrap_err();
             assert_eq!(failure.code, "invalid_input", "{label}");
         }
+    }
+
+    /// The `terms` read is admitted without any XNXQDM and stops at exactly
+    /// the same pre-transport gates as `xskb`: authorization, then explicit
+    /// online permission. Both closures panic if any network resource is
+    /// opened, so the refusals are proven I/O-free.
+    #[test]
+    fn terms_read_is_admitted_and_bounded_without_a_term() {
+        let input: SessionInput = serde_json::from_str(&terms_session_input().to_string())
+            .expect("synthetic terms input");
+        assert!(input.read.term().is_none());
+        assert!(matches!(input.read.operation, ReadOperation::Terms));
+
+        let mut unauthorized = terms_session_input();
+        unauthorized["authorized"] = json!(false);
+        let failure = session_with_network(&unauthorized.to_string(), true, || {
+            panic!("unauthorized terms read opened authentication resources")
+        })
+        .unwrap_err();
+        assert_eq!(failure.code, "permission");
+
+        let failure = session_with_network(&terms_session_input().to_string(), false, || {
+            panic!("offline terms read opened authentication resources")
+        })
+        .unwrap_err();
+        assert_eq!(failure.code, "online_required");
+
+        // A disabled read is operation-agnostic and performs no I/O.
+        let mut disabled = terms_session_input();
+        disabled["read"]["enabled"] = json!(false);
+        disabled["authorized"] = json!(false);
+        let output = session_with_network(&disabled.to_string(), true, || {
+            panic!("disabled terms read opened network resources")
+        })
+        .unwrap();
+        assert_eq!(output["result"], "disabled");
+        assert_eq!(output["network_performed"], false);
+    }
+
+    /// The browser helper implements only `xskb`. The guard is pure and runs
+    /// before any governor lease or child process, so `terms` on the Camoufox
+    /// backend is refused without starting a browser.
+    #[test]
+    fn backend_read_support_refuses_terms_on_camoufox_only() {
+        let terms: SessionInput = serde_json::from_str(&terms_session_input().to_string())
+            .expect("synthetic terms input");
+        let xskb: SessionInput =
+            serde_json::from_str(&session_input().to_string()).expect("synthetic xskb input");
+        for backend in [SessionBackend::Native, SessionBackend::Camoufox] {
+            assert!(backend_read_supported(backend, &xskb.read).is_ok());
+        }
+        assert!(backend_read_supported(SessionBackend::Native, &terms.read).is_ok());
+        let failure = backend_read_supported(SessionBackend::Camoufox, &terms.read).unwrap_err();
+        assert_eq!(failure.code, "unsupported");
     }
 
     #[test]
@@ -3654,6 +3809,195 @@ mod session_tests {
             },
             |body| crate::timetable_pg::parse_timetable(body, "20261"),
         )
+    }
+
+    /// A synthetic `kfdxnxqcx.do` term-list envelope. Every value is a
+    /// fixture; nothing is derived from a real response.
+    fn terms_body() -> Value {
+        json!({
+            "code": "0",
+            "datas": {"kfdxnxqcx": {"totalSize": 2, "rows": [
+                {"XNXQDM": "20261", "XNXQDM_DISPLAY": "synthetic newest term"},
+                {"XNXQDM": "20253", "XNXQDM_DISPLAY": "synthetic older term"}
+            ]}}
+        })
+    }
+
+    /// Screen one body the way `session_with_network` does and admit it as
+    /// the `terms` read: the output type and parser bind to the term list,
+    /// never to the timetable.
+    fn screened_terms_admission(
+        status: u16,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> ReadAdmission {
+        let contains = |candidate: &[u8]| crate::net::carries_secret(candidate, "secret-canary-9");
+        let screening = decoded_body_screening(body, &contains);
+        let assessment = complete_assessment(content_type, body);
+        admit_read_body(
+            "timetable_pg_terms",
+            status,
+            content_type,
+            body,
+            assessment,
+            ReadScreening {
+                echo: contains(body) || screening == BodyScreening::Echo,
+                body_unreviewed: screening == BodyScreening::Unreviewable,
+                ..ReadScreening::default()
+            },
+            |body| crate::timetable_pg::parse_terms(body),
+        )
+    }
+
+    /// The term-list read parses through the same admission as the timetable
+    /// read and emits only term entries. `parse_terms` is the single term
+    /// parser for both the offline command and the session read, so no
+    /// schedule key and no second term contract can appear here.
+    #[test]
+    fn terms_body_parses_through_the_shared_admission() {
+        let body = terms_body().to_string();
+        let admission = screened_terms_admission(
+            200,
+            Some("application/json; charset=utf-8"),
+            body.as_bytes(),
+        );
+        assert!(!admission.denied);
+        let output = &admission.output;
+        assert_eq!(output["result"], "parsed");
+        assert_eq!(output["type"], "timetable_pg_terms");
+        assert_eq!(output["terms"][0]["code"], "20261");
+        assert_eq!(output["terms"][0]["name"], "synthetic newest term");
+        assert_eq!(output["terms"][0]["default"], true);
+        assert_eq!(output["terms"][1]["code"], "20253");
+        assert_eq!(output["terms"][1]["default"], false);
+        for key in [
+            "calendar",
+            "event_count",
+            "ics",
+            "normalized",
+            "schedule_row_count",
+            "semester_start",
+            "term",
+        ] {
+            assert!(output.get(key).is_none(), "{key} emitted: {output}");
+        }
+
+        // The emitted order is the parser's canonical descending term code,
+        // independent of response row order; it is not a claim that the
+        // service declares only these terms.
+        let mut reversed = terms_body();
+        reversed["datas"]["kfdxnxqcx"]["rows"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let output = crate::timetable_pg::parse_terms(&reversed.to_string());
+        assert_eq!(output["terms"][0]["code"], "20261");
+        assert_eq!(output["terms"][1]["code"], "20253");
+    }
+
+    /// A term-list body echoing session cookie material — raw or only after
+    /// JSON decoding — is withheld with evidence metadata, and no term entry
+    /// is exported.
+    #[test]
+    fn terms_read_withholds_cookie_echoes() {
+        let content_type = Some("application/json");
+        let raw_body = br#"{"code":"0","datas":{"kfdxnxqcx":{"totalSize":1,"rows":[{"XNXQDM":"20261","XNXQDM_DISPLAY":"secret-canary-9"}]}}}"#;
+        let escaped_body = br#"{"code":"0","datas":{"kfdxnxqcx":{"totalSize":1,"rows":[{"XNXQDM":"20261","XNXQDM_DISPLAY":"\u0073ecret-canary-9"}]}}}"#;
+        for body in [raw_body.as_slice(), escaped_body.as_slice()] {
+            // Both bodies are structurally a complete term list; only the
+            // echo screen keeps their terms out of the output.
+            assert_eq!(
+                crate::timetable_pg::parse_terms(std::str::from_utf8(body).unwrap())["result"],
+                "parsed"
+            );
+            let admission = screened_terms_admission(200, content_type, body);
+            let output = &admission.output;
+            assert_eq!(output["result"], "sensitive_response_withheld");
+            assert_eq!(output["fallback_reason"], "credential_echo");
+            assert_eq!(output["type"], "timetable_pg_terms");
+            assert_eq!(output["raw_evidence_withheld"], true);
+            assert!(output.get("raw_response_base64").is_none());
+            assert!(output.get("terms").is_none());
+            assert_eq!(output["body_byte_length"], body.len());
+            assert_eq!(
+                output["raw_response_sha256"],
+                format!("{:x}", Sha256::digest(body))
+            );
+        }
+    }
+
+    /// A malformed, incomplete or non-2xx term-list body degrades on the
+    /// shared admission with byte-exact evidence and never emits terms.
+    #[test]
+    fn malformed_terms_body_degrades_with_exact_evidence() {
+        let body = b"<html><body>unexpected upstream page</body></html>";
+        let output = screened_terms_admission(200, Some("text/html; charset=utf-8"), body).output;
+        assert_eq!(output["result"], "fallback");
+        assert_eq!(output["type"], "timetable_pg_terms");
+        assert_eq!(output["fallback_reason"], "invalid_json");
+        assert_eq!(output["http_status"], 200);
+        assert_eq!(output["content_type"], "text/html; charset=utf-8");
+        assert_eq!(output["raw_response_base64"], STANDARD.encode(body));
+        assert_eq!(
+            output["raw_response_sha256"],
+            format!("{:x}", Sha256::digest(body))
+        );
+        assert_eq!(output["body_byte_length"], body.len());
+        assert!(output.get("terms").is_none());
+
+        // A row-count disagreement is a degraded list, not a short one.
+        let incomplete = terms_body()
+            .to_string()
+            .replace("\"totalSize\":2", "\"totalSize\":3");
+        let output =
+            screened_terms_admission(200, Some("application/json"), incomplete.as_bytes()).output;
+        assert_eq!(output["result"], "fallback");
+        assert_eq!(output["fallback_reason"], "incomplete_term_list");
+        assert!(output.get("terms").is_none());
+
+        // A non-2xx status never becomes a term list even when the bytes are
+        // a complete parseable term response.
+        let complete = terms_body().to_string();
+        assert_eq!(
+            crate::timetable_pg::parse_terms(&complete)["result"],
+            "parsed"
+        );
+        let output =
+            screened_terms_admission(503, Some("application/json"), complete.as_bytes()).output;
+        assert_eq!(output["result"], "degraded");
+        assert_eq!(output["fallback_reason"], "http_status_unsafe_response");
+        assert!(output.get("terms").is_none());
+        assert_eq!(
+            output["raw_response_base64"],
+            STANDARD.encode(complete.as_bytes())
+        );
+
+        // A recognized login denial is authoritative before parsing.
+        let denial = json!({"message": "登录失效，请重新登录", "terms": []}).to_string();
+        let admission = screened_terms_admission(200, Some("application/json"), denial.as_bytes());
+        assert!(admission.denied);
+        assert_eq!(admission.output["result"], "session_expired");
+        assert!(admission.output.get("terms").is_none());
+    }
+
+    #[test]
+    fn session_schema_declares_both_read_operations() {
+        let schema = schema();
+        let read = &schema["session"]["input"]["properties"]["read"];
+        assert_eq!(
+            read["properties"]["operation"]["enum"],
+            json!(["xskb", "terms"])
+        );
+        assert_eq!(read["required"], json!(["operation", "enabled"]));
+        assert_eq!(
+            schema["session"]["terms_read_url"],
+            crate::timetable_pg::TERM_URL
+        );
+        assert_eq!(
+            schema["session"]["camoufox"]["read_operations"],
+            json!(["xskb"])
+        );
+        assert_eq!(schema["session"]["read_url"], TIMETABLE_URL);
     }
 
     /// A decoded credential must be found wherever it sits: Unicode-escaped

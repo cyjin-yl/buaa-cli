@@ -35,6 +35,11 @@ description: buaa-cli 的校园功能指南索引：每项功能的本地契约�
 | [电费余额](electricity.md) | `buaa electricity` | 纯离线的读数记录与阈值提醒；没有经授权的电表读取来源 |
 | [校园网盘](drive.md) | `buaa drive` | OAuth 流程已观测到回调，但回调返回 400；API 根路径、分页、传输与写操作均未验证 |
 | [OS 实验跳板机](os-lab.md) | `buaa os-lab plan\|workflow\|validate` | 跳板机域名解析为 NXDOMAIN；仅离线计划与校验，不发起连接 |
+| [录播与对象校验](recordings.md) | `buaa recordings search`、`buaa recordings verify` | 目录检索与溯源为纯离线；`verify` 只校验操作者提供的本地文件字节，远端对象取回与来源鉴权未验证 |
+| [播放器字幕服务](recording-subtitle-service.md) | `buaa recordings subtitles serve` | 在回放沙盒内物化字幕并启动 mpv/VLC；渲染、同步、直播更新与原生轨道绑定未验证 |
+| [基物实验选课](physics-select.md) | `buaa physics-experiment` | 纯离线的预览、回放与提交准入（调用方自有账本）；没有经授权的实验服务契约，在线读取、选课与退课均未验证 |
+| [公告与附件](announcements.md) | `buaa announcements list\|article\|document\|history` | 已观测到多个学院的列表/正文切片与一个源声明 PDF；`document` 可按序号选择已声明附件并校验字节形状，但非 PDF 字节取回仍被出口拒绝 |
+| [研究生课表](timetable-pg.md) | `buaa timetable session [--online]`、`buaa timetable-pg parse` | 已实测 20261 学期的原生读；`terms` 学期列表读取已实现但未在线观测 |
 
 配套材料：
 

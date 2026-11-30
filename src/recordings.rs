@@ -82,6 +82,13 @@ fn decode_cursor(value: &str) -> Result<Cursor, Error> {
     Ok(cursor)
 }
 
+/// Verify one operator-supplied local object against one catalog declaration.
+/// `authorized` is an operator attestation, not proof of media rights, and no
+/// remote object is fetched.
+pub fn verify_local_object(input: &str) -> Result<Value, Error> {
+    provenance::verify_local_object(input)
+}
+
 /// Query local catalog records only. `authorized` is an operator attestation,
 /// not proof of media rights or a grant of campus/remote-service permission.
 pub fn search(input: &str) -> Result<Value, Error> {
@@ -217,10 +224,12 @@ pub fn schema() -> Value {
     }});
     output["subtitles"] = subtitles::schema();
     output["subtitles-online"] = subtitles::online_schema();
+    output["subtitles-serve"] = subtitles::serve_schema();
     output["replay"] = replay::schema();
     output["session"] = session::schema();
     output["media"] = media::schema();
     output["slides"] = slides::schema();
+    output["verify"] = provenance::verify_local_object_schema();
     output
 }
 

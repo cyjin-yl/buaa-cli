@@ -274,32 +274,41 @@ impl Catalog {
         let Some(row) = rows.next().map_err(|_| unavailable())? else {
             return Ok(None);
         };
-        let kind = text(row, 1, MAX_FIELD)?;
-        let privacy = text(row, 11, MAX_FIELD)?;
-        let sha256 = text(row, 4, 64)?;
-        if !matches!(
-            kind,
-            "audio" | "video" | "transcript" | "derived" | "manifest"
-        ) || !matches!(privacy, "private" | "shared" | "public")
-            || sha256.len() != 64
-            || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        asset_from_row(row).map(Some)
+    }
+
+    /// Locate a declared asset by its storage locator. A locator matching more
+    /// than one row cannot name one object and is refused as ambiguous.
+    pub(crate) fn asset_by_locator(
+        &self,
+        bucket: &str,
+        object_key: &str,
+    ) -> Result<Option<Asset>, Error> {
+        if bucket.is_empty()
+            || bucket.len() > MAX_FIELD
+            || object_key.is_empty()
+            || object_key.len() > MAX_FIELD
         {
-            return Err(invalid_data());
+            return Err(invalid_input());
         }
-        Ok(Some(Asset {
-            id: identifier(row, 0)?,
-            kind: kind.to_owned(),
-            bucket: text(row, 2, MAX_FIELD)?.to_owned(),
-            object_key: text(row, 3, MAX_FIELD)?.to_owned(),
-            sha256: sha256.to_ascii_lowercase(),
-            bytes: integer(row, 5)? as u64,
-            mime_type: optional_text(row, 6)?,
-            captured_at: optional_text(row, 7)?,
-            ingested_at: text(row, 8, MAX_FIELD)?.to_owned(),
-            source: optional_text(row, 9)?,
-            language: optional_text(row, 10)?,
-            privacy: privacy.to_owned(),
-        }))
+        let mut statement = self.connection.prepare(
+            "SELECT id,kind,bucket,object_key,sha256,bytes,mime_type,captured_at,ingested_at,source,language,privacy
+             FROM asset WHERE bucket COLLATE BINARY=?1 AND object_key COLLATE BINARY=?2 LIMIT 2",
+        ).map_err(|_| unavailable())?;
+        let mut rows = statement
+            .query(params![bucket, object_key])
+            .map_err(|_| unavailable())?;
+        let Some(row) = rows.next().map_err(|_| unavailable())? else {
+            return Ok(None);
+        };
+        let asset = asset_from_row(row)?;
+        if rows.next().map_err(|_| unavailable())?.is_some() {
+            return Err(Error::new(
+                "invalid_input",
+                "recording catalog object locator is ambiguous",
+            ));
+        }
+        Ok(Some(asset))
     }
 
     pub(crate) fn parents(&self, id: &str, limit: usize) -> Result<Vec<Relation>, Error> {
@@ -326,6 +335,35 @@ impl Catalog {
         }
         Ok(result)
     }
+}
+
+fn asset_from_row(row: &Row<'_>) -> Result<Asset, Error> {
+    let kind = text(row, 1, MAX_FIELD)?;
+    let privacy = text(row, 11, MAX_FIELD)?;
+    let sha256 = text(row, 4, 64)?;
+    if !matches!(
+        kind,
+        "audio" | "video" | "transcript" | "derived" | "manifest"
+    ) || !matches!(privacy, "private" | "shared" | "public")
+        || sha256.len() != 64
+        || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(invalid_data());
+    }
+    Ok(Asset {
+        id: identifier(row, 0)?,
+        kind: kind.to_owned(),
+        bucket: text(row, 2, MAX_FIELD)?.to_owned(),
+        object_key: text(row, 3, MAX_FIELD)?.to_owned(),
+        sha256: sha256.to_ascii_lowercase(),
+        bytes: integer(row, 5)? as u64,
+        mime_type: optional_text(row, 6)?,
+        captured_at: optional_text(row, 7)?,
+        ingested_at: text(row, 8, MAX_FIELD)?.to_owned(),
+        source: optional_text(row, 9)?,
+        language: optional_text(row, 10)?,
+        privacy: privacy.to_owned(),
+    })
 }
 
 fn text<'a>(row: &'a Row<'_>, index: usize, limit: usize) -> Result<&'a str, Error> {

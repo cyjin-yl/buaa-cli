@@ -659,7 +659,7 @@ fn article_category_from_url(url: &Url) -> Option<String> {
     }
 }
 
-fn is_document_href(href: &str) -> bool {
+pub(crate) fn is_document_href(href: &str) -> bool {
     let path = href.split(['?', '#']).next().unwrap_or(href);
     let lower = path.to_ascii_lowercase();
     DOCUMENT_EXTENSIONS
@@ -1381,6 +1381,8 @@ pub fn article(mode: CacheMode, input: &str) -> Result<Value, Error> {
 struct DocumentInput {
     article_url: String,
     #[serde(default, deserialize_with = "document_selector")]
+    attachment_ordinal: Option<u32>,
+    #[serde(default, deserialize_with = "document_selector")]
     source_page: Option<u32>,
 }
 
@@ -1392,19 +1394,24 @@ where
     <u32 as serde::Deserialize<'de>>::deserialize(deserializer).map(Some)
 }
 
-/// Retrieve one supported original explicitly declared by a retained article.
-/// Does not infer a document from preview names or automatically follow hints.
+/// Retrieve one supported original explicitly declared by a retained article,
+/// or the declared attachment hint at the requested 1-based ordinal. Does not
+/// infer a document from preview names or automatically follow other hints.
 pub fn document(mode: CacheMode, input: &str) -> Result<Value, Error> {
     if input.len() > 32 * 1024 {
         return Err(invalid_document());
     }
     let input: DocumentInput = serde_json::from_str(input).map_err(|_| invalid_document())?;
+    if input
+        .attachment_ordinal
+        .is_some_and(|ordinal| ordinal == 0 || ordinal as usize > MAX_ATTACHMENT_HINTS)
+    {
+        return Err(invalid_document());
+    }
     let article = Url::parse(&input.article_url).map_err(|_| invalid_document())?;
     match article.host_str() {
         Some("sce.buaa.edu.cn") => sce::document(mode, &input),
-        Some("scse.buaa.edu.cn") if input.source_page.is_none() => {
-            scse::document(mode, &input.article_url)
-        }
+        Some("scse.buaa.edu.cn") if input.source_page.is_none() => scse::document(mode, &input),
         _ => Err(invalid_document()),
     }
 }
@@ -2044,17 +2051,16 @@ pub fn schema() -> Value {
             "input":{
                 "type":"object","additionalProperties":false,"required":["article_url"],
                 "properties":{
-                    "article_url":{"type":"string","pattern":"^https://(?:scse|sce)\\.buaa\\.edu\\.cn/","description":"Reviewed HTTPS SCSE or Chemistry(sce) article declaring one active original PDF. Chemistry additionally binds its exact directory member, retained root and selected 学院新闻 listing, with canonical /info/1013 articles only."},
-                    "attachment_ordinal":{"type":"integer","minimum":1,"maximum":MAX_ATTACHMENT_HINTS,"description":"Reserved for attachment-hint colleges; this slice rejects the field for both SCSE and Chemistry."},
+                    "article_url":{"type":"string","pattern":"^https://(?:scse|sce)\\.buaa\\.edu\\.cn/","description":"Reviewed HTTPS SCSE or Chemistry(sce) article declaring one active original PDF and/or source-declared document links. Chemistry additionally binds its exact directory member, retained root and selected 学院新闻 listing, with canonical /info/1013 articles only."},
+                    "attachment_ordinal":{"type":"integer","minimum":1,"maximum":MAX_ATTACHMENT_HINTS,"description":"Optional 1-based ordinal into the retained article's source-declared attachment hints. Resolves only a link that article declared, admits only its reviewed byte shape, and never infers a path. Omit it to select the original PDF declared by the owned source viewer. Explicit null is not accepted."},
                     "source_page":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Chemistry source listing ordinal, default 1; later ordinals must be advertised by the retained latest listing. Omit for SCSE; explicit null is not accepted."}
                 },
                 "allOf":[
-                    {"not":{"required":["attachment_ordinal"]}},
                     {"if":{"properties":{"article_url":{"pattern":"^https://scse\\.buaa\\.edu\\.cn/"}}},"then":{"not":{"required":["source_page"]}}},
                     {"if":{"properties":{"article_url":{"pattern":"^https://sce\\.buaa\\.edu\\.cn/"}}},"then":{"properties":{"article_url":{"pattern":"^https://sce[.]buaa[.]edu[.]cn/info/1013/[0-9]{1,10}[.]htm$"}}}}
                 ]
             },
-            "output":{"type":"object","description":"One source-declared original PDF as base64, byte length, SHA-256 and separate article/document retrieval facts. PDF header/EOF framing only; not a package/signature/safety certificate. Immutable byte cache; fresh PDF MIME admission precedes equality. The existing PDF missing-MIME allowance is retained. Discovery stays cache-first; document --refresh revalidates only the selected document. No OCR, text extraction, implicit article refresh, preview-image or other-attachment download."}
+            "output":{"type":"object","description":"One source-declared original document as base64, byte length, SHA-256 and separate article/document retrieval facts. attachment_ordinal selects one declared hint by 1-based ordinal; omission keeps the source-viewer original PDF. Reviewed byte shapes: PDF header/EOF, ZIP local-header/central-directory (docx/xlsx/pptx/zip), ZIP-shaped application/ofd, UTF-8 text without NUL, and compound-file header (doc/xls/ppt). Byte shape only; never parsed content, publisher signature or safety certificate. Immutable byte cache; fresh document MIME admission precedes equality, retaining the PDF missing-MIME allowance. Discovery stays cache-first; document --refresh revalidates only the selected document. No OCR, text extraction, implicit article refresh, preview-image or other-attachment download."}
         },
         "college_source": {
             "input":{"description":"Fixed directory-bound college-source pages for scse, ic, aviation, beijing, shenyuan, h3i, iai, zfai, iiif, mse, rse, sepe, math, soft, transportation, physics, sce, sse, sem, fld, me, wrj, yqgdxy, ase, sa, hss, bme, ygy, cst, dept3 and ee. Select root or a reviewed notices board; aviation also supports public-notices. Rse and Sa support root only. ME and EE remain explicit transport blockers, not successful snapshots. Preserve literal directory URLs separately from deliberate HTTPS observations; bind boards through source declarations, follow no returned hints, and never infer missing routes or claim complete coverage."},
@@ -2747,12 +2753,47 @@ mod tests {
             r#"{"article_url":"https://math.buaa.edu.cn/info/1294/42.htm"}"#,
             r#"{"article_url":"https://sepe.buaa.edu.cn/info/1078/42.htm"}"#,
             r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","source_page":1}"#,
-            r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","attachment_ordinal":1}"#,
-            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":1}"#,
+            r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","attachment_ordinal":0}"#,
+            r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","attachment_ordinal":33}"#,
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":0}"#,
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":33}"#,
             r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","source_page":0}"#,
             r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","unknown":1}"#,
             r#"not json"#,
             r#"{"article_url":42}"#,
+        ] {
+            assert_eq!(
+                document(CacheMode::Offline, raw).unwrap_err().code,
+                "invalid_input",
+                "input {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn document_attachment_ordinal_is_an_admitted_bounded_selector() {
+        for raw in [
+            r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","attachment_ordinal":1}"#,
+            r#"{"article_url":"https://scse.buaa.edu.cn/info/1099/42.htm","attachment_ordinal":32}"#,
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<DocumentInput>(raw).is_ok(),
+                "ordinal {raw} must parse"
+            );
+        }
+        let parsed: DocumentInput = serde_json::from_str(
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":2}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.attachment_ordinal, Some(2));
+        assert_eq!(parsed.source_page, None);
+        // The ordinal is bounded by the shared attachment-hint budget before
+        // any cache or transport read.
+        for raw in [
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":0}"#,
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":33}"#,
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","attachment_ordinal":null}"#,
         ] {
             assert_eq!(
                 document(CacheMode::Offline, raw).unwrap_err().code,

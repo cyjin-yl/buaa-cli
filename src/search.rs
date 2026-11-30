@@ -17,7 +17,7 @@ const ACCEPTANCE: &str = include_str!("../acceptance.json");
 const CREDITS: &str = include_str!("credits_catalog.json");
 const STATUS: &str = include_str!("../docs/STATUS.md");
 
-const DOCS: [(&str, &str); 26] = [
+const DOCS: [(&str, &str); 31] = [
     ("docs/ARCHIVE.md", include_str!("../docs/ARCHIVE.md")),
     (
         "docs/CAS-LOGIN-PROTOCOL.md",
@@ -92,6 +92,26 @@ const DOCS: [(&str, &str); 26] = [
     (
         "docs/features/os-lab.md",
         include_str!("../docs/features/os-lab.md"),
+    ),
+    (
+        "docs/features/recordings.md",
+        include_str!("../docs/features/recordings.md"),
+    ),
+    (
+        "docs/features/recording-subtitle-service.md",
+        include_str!("../docs/features/recording-subtitle-service.md"),
+    ),
+    (
+        "docs/features/physics-select.md",
+        include_str!("../docs/features/physics-select.md"),
+    ),
+    (
+        "docs/features/announcements.md",
+        include_str!("../docs/features/announcements.md"),
+    ),
+    (
+        "docs/features/timetable-pg.md",
+        include_str!("../docs/features/timetable-pg.md"),
     ),
     (
         "docs/design/graceful-degradation.md",
@@ -805,7 +825,7 @@ mod tests {
     #[test]
     fn the_index_covers_every_document_and_status_section() {
         let counts = kind_counts();
-        assert_eq!(counts.get("doc"), Some(&26));
+        assert_eq!(counts.get("doc"), Some(&31));
         assert!(counts.get("status_section").copied().unwrap_or(0) >= 140);
         assert!(counts.get("capability").copied().unwrap_or(0) >= 50);
         assert!(counts.get("credit_course").copied().unwrap_or(0) >= 100);
@@ -818,7 +838,7 @@ mod tests {
                 .any(|result| result["id"] == "docs/CAS-LOGIN-PROTOCOL.md")
         );
         let all = search(&json!({"query": "buaa", "kinds": ["doc"], "limit": 100}).to_string());
-        assert_eq!(all["total"], 26);
+        assert_eq!(all["total"], 31);
         let results = all["results"].as_array().unwrap();
         let paths: std::collections::BTreeSet<_> = results
             .iter()
@@ -838,6 +858,11 @@ mod tests {
             "docs/features/evaluation.md",
             "docs/features/marks.md",
             "docs/features/os-lab.md",
+            "docs/features/recordings.md",
+            "docs/features/recording-subtitle-service.md",
+            "docs/features/physics-select.md",
+            "docs/features/announcements.md",
+            "docs/features/timetable-pg.md",
         ] {
             assert!(paths.contains(page), "missing page {page}");
         }

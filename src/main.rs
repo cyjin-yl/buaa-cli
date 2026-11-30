@@ -75,9 +75,10 @@ fn service_error(error: buaa_cli::net::Error) -> CliError {
         "conflict" | "immutable_conflict" => ("conflict", 9),
         // The caller must resolve the mismatch before retrying. Restoring the
         // source file to its previewed bytes resolves a digest mismatch and
-        // lets the same request succeed. Only coursegrading constructs these
-        // as `net::Error` codes today. A module that reuses a name for a
-        // different outcome must map it itself.
+        // lets the same request succeed. Only coursegrading and
+        // physics_experiment construct these as `net::Error` codes today. A
+        // module that reuses a name for a different outcome must map it
+        // itself.
         "identity_mismatch" | "preview_mismatch" | "digest_mismatch" => ("invalid_input", 2),
         "duplicate_submission" => ("conflict", 9),
         _ => ("unavailable", 7),
@@ -861,13 +862,33 @@ fn run() -> CliResult {
         .collect::<Result<_, _>>()?;
     let command = args.first().map(String::as_str).unwrap_or("help");
     match command {
-        "help" | "--help" if args.len() <= 1 => emit(&json!({
+        "help" | "--help" if args.len() <= 1 => {
+            let mut help = json!({
             "schema_version": 1,
             "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read --online", "os-lab plan", "os-lab workflow", "os-lab validate", "coursegrading unsupported|probe-https|preview|status|submit [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks monitor", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings export [--online]", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings slides --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
             "online_sessions": ["judge session --online", "finance session --online", "agenda session --online"],
             "network_policy": {"default":"offline", "opt_in":NETWORK_OPT_IN, "campus_account_enabled":true, "automatic_authentication_retry":false,"public_official_directory_enabled":true},
             "help": "recordings subtitles export reads authorized caller-supplied normalized segments, srt/vtt format and absolute new output path from JSON stdin; it is offline and does not verify source, rights or native track association. timed-input reads [seconds]text lines from stdin; default output NDJSON; --raw explicitly opts into pipe-compatible text; --dry-run validates without waiting. 'recordings session --offline' with intent 'RESUME CLASSROOM AUTH' validates durable governor state without sending a request; 'recordings session diagnose --online' submits no credential. Authentication attempts are always admitted — no latch requires clearing; challenges and HTTP 401/403 are reported per request."
-        })),
+            });
+            if let Some(commands) = help["commands"].as_array_mut() {
+                for (anchor, added) in [
+                    ("recordings search", "recordings verify"),
+                    ("recordings subtitles export", "recordings subtitles serve"),
+                ] {
+                    let position = commands
+                        .iter()
+                        .position(|value| value == anchor)
+                        .map_or(commands.len(), |index| index + 1);
+                    commands.insert(position, json!(added));
+                }
+            }
+            if let Some(text) = help["help"].as_str().map(str::to_owned) {
+                help["help"] = json!(format!(
+                    "{text} recordings subtitles serve materializes a caller-supplied normalized track as SRT or WebVTT and launches mpv or VLC against caller-supplied local media under the replay sandbox; rendering, synchronization and native track/media binding are not verified."
+                ));
+            }
+            emit(&help)
+        }
         "capabilities" if args.len() == 1 => {
             let matrix: Value = serde_json::from_str(MATRIX)
                 .map_err(|_| ("unavailable", 7, "capability manifest invalid".into()))?;
@@ -927,6 +948,12 @@ fn run() -> CliResult {
         "recordings" if args.len() == 2 && args[1] == "search" => {
             let input = read_input()?;
             let output = buaa_cli::recordings::search(&input).map_err(service_error)?;
+            emit(&output)
+        }
+        "recordings" if args.len() == 2 && args[1] == "verify" => {
+            let input = read_input()?;
+            let output =
+                buaa_cli::recordings::verify_local_object(&input).map_err(service_error)?;
             emit(&output)
         }
         "recordings" if args.len() == 2 && args[1] == "replay" => {

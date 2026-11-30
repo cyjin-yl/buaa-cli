@@ -646,6 +646,12 @@
           "observed": "invalid_input exit 2: the parser requires an operator-supplied timetable payload",
           "live_blocker": "At this observation no live postgraduate timetable source was authorized; the parser consumed operator-supplied payloads only."
         },
+        "terms_read_2026_11_30": {
+          "command": "buaa timetable session [--online] with protected JSON stdin, read.operation=terms",
+          "implemented": "The one session read is now explicit: xskb performs the loadXskbData.do timetable read and terms performs one kfdxnxqcx.do term-list read. Both share the same governor lease, CAS sign-on, cookie-echo screening, challenge detection, body bound and degraded/fallback receipts; terms emits timetable_pg_terms rows through the existing timetable_pg::parse_terms and never claims access to another term's timetable.",
+          "boundary": "Term rows come from the reused parser in its canonical descending-code order. The Camoufox backend still refuses terms before any browser or governor work. No term list was observed online: only term 20261 has a live timetable read.",
+          "tests": "Unit and tests/timetable_terms_offline.rs cases cover fixture term parsing, degraded byte-exact evidence, cookie-echo withholding, and refusal of an unknown read operation."
+        },
         "session_readpath_2026_11_05": {
           "command": "buaa timetable session [--online] with protected JSON stdin",
           "scope": "One explicit in-memory CAS login to GSMIS followed by the fixed wdkbapp application document, initXsxx.do student-context initialization and exactly one loadXskbData.do read under the existing Authentication lease; no persistence, refresh, retry or writes. Same-origin response cookies are absorbed into the invocation-only jar and screened, never persisted.",
@@ -950,12 +956,12 @@
     {
       "id": "physics-select",
       "title": "Physics experiment selection",
-      "status": "blocked-offline-only",
+      "status": "partial-offline",
       "acceptance": "Availability read plus explicit idempotent select/drop, never rapid polling.",
       "evidence": {
         "2026_11_09_live": "run(input, _online) ignores the online flag: the physics-select module has no network path. No online read, select or drop is possible in the current binary. Live verification is a hard blocker until an online availability contract is added and wired to --online. No live read performed, no network request sent.",
-        "candidate_offline": "Twenty synthetic CLI replay cases passed after reference, charset, discarded-source, nested-srcdoc and pre-parse budget defects were reproduced and repaired. A 100,000-attribute token is refused within a bounded worker deadline; a separate 64-by-512 attribute case completed and retained exact source bytes. Scoped independent source reviews found no further issue.",
-        "remaining": "Provenance ambiguity and configured resource bounds withhold evidence; HashMap collision-case work remains bounded but not worst-case linear. Current service identity, authorization, availability and selection/drop remain unverified."
+        "candidate_offline": "Twenty synthetic CLI replay cases passed after reference, charset, discarded-source, nested-srcdoc and pre-parse budget defects were reproduced and repaired. A 100,000-attribute token is refused within a bounded worker deadline; a separate 64-by-512 attribute case completed and retained exact source bytes. Scoped independent source reviews found no further issue. An offline confirmed-commit contract re-derives the saved preview digest from a separately supplied typed target, admits a caller-owned idempotency key with duplicate refusal unless explicitly reconfirmed, gives a drop its own digest and no fabricated wire body, and returns remote_request false, commit_success null, postcondition unknown and service_identity unverified.",
+        "remaining": "Provenance ambiguity and configured resource bounds withhold evidence; attribute reconciliation now collects qualified-name and value vectors, sorts them and compares pairwise, so it is order-independent, refuses duplicate qualified names and divergent attribute sets, and has no hash-collision worst case. Current service identity, authorization, availability, remote selection and withdrawal remain unverified; the confirmed commit is a caller-owned ledger admission only."
       },
       "sources": [
         "https://www.wzk.plus/project/phyexp/",
@@ -3464,6 +3470,11 @@
           "quality_gate": "180 library + 18 CLI passes, 2 ignored; locked offline build, strict all-target clippy and fmt clean.",
           "remaining": "Other attachments/college sources, full historical coverage and rights-reviewed recording/Life inventory. No other attachment or derived preview was retrieved."
         },
+        "document_attachment_ordinal_2026_11_30": {
+          "command": "buaa announcements document [--online|--refresh]",
+          "implemented": "attachment_ordinal selects one retained source-declared attachment hint (1 to 32; omitted keeps the owned-viewer original PDF). The selected hint must be a link the retained article itself declared on the same reviewed host, so no path is inferred. The document arm admits reviewed byte shapes only: PDF, ZIP-family docx/xlsx/pptx/zip, OFD, UTF-8 text and compound-file doc/xls/ppt; each reports its container framing and never claims content correctness.",
+          "boundary": "Byte retrieval for declared JSP downloads and non-PDF __local targets still stops in the reviewed transport with egress_denied, so this is selection and byte-shape admission, not retrieval. Only the SCSE and Chemistry document arms accept an ordinal; other colleges keep their existing refusals."
+        },
         "sepe_full_stacked_2026-10-18": {
           "branch": "work/sepe-full-stacked",
           "commit": "2658996",
@@ -3646,7 +3657,7 @@
           "approval": "pending owner-reviewed read/authentication/immutability contract",
           "document": "docs/RECORDINGS.md"
         },
-        "remaining": "Approve the source-only object-read draft, exact HTTPS egress/authentication/immutability and byte-budget contract, and a rights-cleared object inventory before implementing remote reads. Repository permissions and catalog locators do not supply these approvals."
+        "remaining": "Approve the source-only object-read draft, exact HTTPS egress/authentication/immutability and byte-budget contract, and a rights-cleared object inventory before implementing remote reads. Repository permissions and catalog locators do not supply these approvals. This gate covers remote reads only: an operator-supplied local file can already be checked against one catalog declaration by buaa recordings verify, which performs no network access and does not satisfy the remote-read gate."
       },
       "implemented_slices": [
         "recordings-search"
@@ -3936,7 +3947,8 @@
         },
         "review": "Independent review of pre-correction PR head 629a15a1775822915a4ff11ab91769e65a7cb097 found omitted start_ms/end_ms schema properties. They were restored with manual CLI/schema proof; exact-head review of the updated PR #45 is pending.",
         "privacy": "No actual private catalog/media/credentials or private implementation copied; only reviewed non-sensitive structural field/key/relation/FTS facts used.",
-        "limits": "Local catalog only, no remote object retrieval or blob verification. Operator attestation is not rights proof. WAL sidecar coordination is possible; no frozen snapshot across requests; metadata and SQL resource bounds are explicit."
+        "local_object_verification": "buaa recordings verify compares the SHA-256 and byte length of one operator-supplied local file against one catalog asset selected by exact ID or unique bucket/key. A match reports supplied_local_object_blob_verified, per-asset source_objects_fetched false, and network_access false. The file must be a regular single-link owner-only file inside an owner-controlled 0700 directory; symlinks, unsafe modes, missing assets and ambiguous locators are refused.",
+        "limits": "Catalog search reports declared object hashes; the separate verifier checks supplied local bytes. Remote object retrieval, remote-origin authentication and rights verification remain outside this scope. Operator attestation is not rights proof. WAL sidecar coordination is possible; no frozen snapshot across requests; metadata and SQL resource bounds are explicit."
       }
     },
     {
@@ -4819,7 +4831,7 @@
         "recordings-native-subtitles-online"
       ],
       "local_delivery": "Strict bounded SRT/WebVTT export and local player subtitle submission are implemented. Native JSON remains lossless; player export refuses text that the chosen formats cannot represent literally, unsupported controls and zero-duration cues. One authorized derived track has a separate mpv/X11 pixel/time observation and a full-window VLC/X11 glyph/clock observation; the paused VLC toggle control is inconclusive. These derived cues are not relabelled as native platform subtitles.",
-      "remaining": "A player-synchronized subtitle service (recordings subtitles serve) now admits a caller-supplied normalized track for an mpv/VLC player through replay's exact subtitle argv construction, with source/time provenance and the exact-integer-second-to-millisecond synchronization carried from import. Whole native-platform track/media binding, rendered-cue verification, physical audio output and live subtitle updates remain unverified; submitted player arguments alone are not proof of rendering."
+      "remaining": "A player-synchronized subtitle service (recordings subtitles serve) materializes a caller-supplied normalized track as SRT or WebVTT inside the caller's private directory, or binds a supplied SRT/WebVTT file, admits caller-supplied local media with replay's optional receipt binding, and launches mpv or VLC across replay's descriptor-isolation seccomp fork boundary under a TERM-then-KILL run bound, reporting the observed exit. Track provenance, the exact-integer-second-to-millisecond synchronization and the honesty flags (no invented language, speaker or timing; live updates caller responsibility; rendering_verified false) are preserved. Native-platform track/media binding, rendered-cue verification, subtitle synchronization, physical audio output, live subtitle updates and media rights remain unverified; process launch and argv are not proof of rendering."
     }
   ],
   "catalog_entries": [
