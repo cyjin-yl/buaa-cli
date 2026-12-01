@@ -1,3 +1,26 @@
+## 2026-12-01: pinned revision, lifecycle ledger and honest command list
+
+Three follow-ups closed the defects the earlier waves had recorded but not
+fixed:
+
+| Area | What changed |
+| --- | --- |
+| `welearn` | Declares `REVISION` (commit plus tree) and resolves that commit object instead of the mutable branch head, matching `aerospace`. A moved branch can no longer change the inventory; a missing or unresolvable commit reports `commit_tree_unresolved` rather than an offline miss. |
+| `contribution` | `buaa contribution lifecycle` admits one typed claim, pull_request, review or merge intent into a caller-owned idempotency ledger, refusing a repeated key unless reconfirmed and reporting `remote_postcondition: unknown`. No forge write, credential or request is produced. |
+| `help` | The declared command list carried `timetable ics` twice; it is removed and the emitted list is de-duplicated, so 76 unique commands are advertised. |
+
+Two status labels also stopped understating what exists: `physics-select`
+already had a caller-owned commit ledger and is `partial-offline`, and
+`recording-live-playback` has an offline governed-transport, decoder and
+bounded-reconnect contract proven on loopback, so it is `partial-offline`
+rather than `pending`. Its physical audio/video output and a live campus read
+under the real governor remain unverified.
+
+`venue`, `libbook` and `spoc` were checked and are not gaps: their acceptance
+texts promise reads (or sanitized public metadata) only, and those reads are
+live-verified. Adding booking or authorised-inventory writes would be a new
+acceptance clause plus a contract the sources never established.
+
 ## 2026-11-30: five more capabilities extended offline
 
 A second wave extended five capabilities that still had offline gaps. As
