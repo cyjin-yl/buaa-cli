@@ -1241,16 +1241,22 @@ pub(crate) mod learning {
         fn a_branch_commit_resolves_to_its_verified_immutable_tree() {
             let fixture = TransportFixture::new();
             let spec = &super::super::SOURCE;
-            let root = "17ba6f4f78b8480cfd0746758b08bacb877d0c9c";
-            let commit = json!({"sha":"1111111111111111111111111111111111111111",
+            // A self-consistent synthetic revision: the root hash is recomputed
+            // from the entries and the commit declares exactly that tree, so the
+            // fixture exercises the real pinned-resolution path.
+            let root = "bb24489403b15ee7f5f89370a166f08f90323c22";
+            let revision = &Revision { commit: "abababababababababababababababababababab", tree: root };
+            let commit = json!({"sha":revision.commit,
                 "commit":{"tree":{"sha":root}},"author":{"login":"course-owner"},
                 "committer":{"login":"web-flow"}})
             .to_string();
-            let body = br#"{"sha":"17ba6f4f78b8480cfd0746758b08bacb877d0c9c","truncated":false,"tree":[
-                {"path":"docs","mode":"040000","type":"tree","sha":"640ba63b141ba35b527fee65e78140148c8d0a5b"},
-                {"path":"docs/note.txt","mode":"100644","type":"blob","sha":"ce013625030ba8dba906f756967f9e9ca394464a","size":6}
-            ]}"#;
-            let branch = spec.tree_url().unwrap();
+            // A root-level file only: every directory object a tree declares
+            // must hash to its own content, so a synthetic child directory
+            // would have to carry a real object identifier.
+            let body = format!(r#"{{"sha":"{root}","truncated":false,"tree":[
+                {{"path":"note.txt","mode":"100644","type":"blob","sha":"1d3a06547c706bd0f75b130edecf4832295bba6b","size":6}}
+            ]}}"#);
+            let branch = spec.commit_url().unwrap();
             let old = retained_json(&branch, b"{\"sha\":\"old-branch-evidence\"}");
             fixture.cache.save(&old).unwrap();
             let original_path = fixture
@@ -1261,17 +1267,22 @@ pub(crate) mod learning {
             fixture
                 .cache
                 .save(&retained_json(
-                    &spec.commit_url().unwrap(),
+                    &spec.commit_url_at(revision.commit).unwrap(),
                     commit.as_bytes(),
                 ))
                 .unwrap();
-            let immutable = spec.tree_at(root).unwrap();
+            let immutable = spec.tree_at(&root).unwrap();
             fixture
                 .cache
-                .save(&retained_json(&immutable, body))
+                .save(&retained_json(&immutable, body.as_bytes()))
                 .unwrap();
-            let output =
-                with_resolved_tree(&fixture.cache, spec, true, |response, identity, url| {
+            let output = with_resolved_revision(
+                &fixture.cache,
+                Some(&fixture.transport),
+                spec,
+                revision,
+                false,
+                |response, identity, url| {
                     inventory_output(
                         spec,
                         super::super::TYPE_LABEL,
@@ -1280,13 +1291,81 @@ pub(crate) mod learning {
                         identity,
                         &super::super::classify,
                     )
-                })
-                .unwrap();
-            assert_eq!(output["result"], "inventory_snapshot");
+                },
+            )
+            .unwrap();
+            assert_eq!(output["result"], "inventory_snapshot", "{}", output);
             assert_eq!(output["tree_sha"], root);
-            assert_eq!(output["entries"][1]["path"], "docs/note.txt");
+            assert_eq!(output["entries"][0]["path"], "note.txt");
             assert_eq!(output["retrieval"]["source_url"], immutable.as_str());
             assert_eq!(std::fs::read(original_path).unwrap(), original);
+            assert_eq!(
+                fixture
+                    .cache
+                    .test_forbidden_operations
+                    .as_ref()
+                    .unwrap()
+                    .get(),
+                0
+            );
+        }
+
+        #[test]
+        fn a_moved_branch_head_cannot_change_the_pinned_inventory() {
+            let fixture = TransportFixture::new();
+            let spec = &super::super::SOURCE;
+            // Upstream moved the branch to another commit; only the reviewed
+            // commit object is cached, so a moved head cannot change anything.
+            let branch_url = spec.commit_url().unwrap();
+            let branch_commit = json!({"sha":"2222222222222222222222222222222222222222",
+                "commit":{"tree":{"sha":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}},
+                "author":{"login":"course-owner"},"committer":{"login":"web-flow"}})
+            .to_string();
+            fixture
+                .cache
+                .save(&retained_json(&branch_url, branch_commit.as_bytes()))
+                .unwrap();
+            let root = "bb24489403b15ee7f5f89370a166f08f90323c22";
+            let revision = &Revision { commit: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", tree: root };
+            let pinned = json!({"sha":revision.commit,
+                "commit":{"tree":{"sha":root}},"author":{"login":"course-owner"},
+                "committer":{"login":"web-flow"}})
+            .to_string();
+            fixture
+                .cache
+                .save(&retained_json(
+                    &spec.commit_url_at(revision.commit).unwrap(),
+                    pinned.as_bytes(),
+                ))
+                .unwrap();
+            let body = format!(r#"{{"sha":"{root}","truncated":false,"tree":[
+                {{"path":"note.txt","mode":"100644","type":"blob","sha":"1d3a06547c706bd0f75b130edecf4832295bba6b","size":6}}
+            ]}}"#);
+            fixture
+                .cache
+                .save(&retained_json(&spec.tree_at(&root).unwrap(), body.as_bytes()))
+                .unwrap();
+            let output = with_resolved_revision(
+                &fixture.cache,
+                Some(&fixture.transport),
+                spec,
+                revision,
+                false,
+                |response, identity, url| {
+                    inventory_output(
+                        spec,
+                        super::super::TYPE_LABEL,
+                        url,
+                        response,
+                        identity,
+                        &super::super::classify,
+                    )
+                },
+            )
+            .unwrap();
+            assert_eq!(output["result"], "inventory_snapshot", "{}", output);
+            assert_eq!(output["tree_sha"], root);
+            assert_eq!(output["entries"][0]["path"], "note.txt");
             assert_eq!(
                 fixture
                     .cache
@@ -1330,15 +1409,21 @@ pub(crate) mod learning {
         fn malformed_commit_retains_evidence_without_selecting_a_tree() {
             let fixture = TransportFixture::new();
             let spec = &super::super::SOURCE;
-            let commit_url = spec.commit_url().unwrap();
+            let revision = &super::super::REVISION;
+            let commit_url = spec.commit_url_at(revision.commit).unwrap();
             let body = br#"{"sha":"1111111111111111111111111111111111111111","commit":{"tree":{"sha":"invalid","url":"https://foreign.invalid/tree"}},"author":{"login":"course-owner"},"committer":{"login":"web-flow"}}"#;
             fixture
                 .cache
                 .save(&retained_json(&commit_url, body))
                 .unwrap();
             for action in ["inventory", "search", "fetch"] {
-                let output =
-                    with_resolved_tree(&fixture.cache, spec, true, |response, identity, url| {
+                let output = with_resolved_revision(
+                    &fixture.cache,
+                    Some(&fixture.transport),
+                    spec,
+                    revision,
+                    true,
+                    |response, identity, url| {
                         match action {
                             "inventory" => inventory_output(
                                 spec,
@@ -1366,8 +1451,9 @@ pub(crate) mod learning {
                                 identity.tree_error().unwrap_or("upstream_parse"),
                             ),
                         }
-                    })
-                    .unwrap();
+                    },
+                )
+                .unwrap();
                 assert_eq!(output["result"], "degraded", "{action}");
                 assert_eq!(
                     output["fallback_reason"], "commit_tree_unresolved",
@@ -2485,6 +2571,39 @@ pub(crate) mod learning {
     }
 
     impl Transport {
+        /// Read through the cache and, on a miss, this transport's governor.
+        fn cache_get<T>(
+            &self,
+            cache: &ResponseCache,
+            url: &Url,
+            surface: Surface,
+            online: bool,
+            process: impl FnOnce(&Response, &ObservedIdentity) -> Result<T, Error>,
+        ) -> Result<T, Error> {
+            if let Some((response, admission)) = cache.load(url)? {
+                let identity = observed_identity(
+                    surface,
+                    url,
+                    &response.body,
+                    response.headers.get("content-type").map(String::as_str),
+                );
+                review_initial_cache(surface, url, &response, &identity)?;
+                if matches!(admission, CacheAdmission::Legacy) {
+                    return Err(unreviewed_cache());
+                }
+                if surface_reusable(surface, url, &identity) {
+                    return process(&response, &identity);
+                }
+            }
+            if !online {
+                return Err(Error::new(
+                    "offline_miss",
+                    "the learning-material response is not in the local cache",
+                ));
+            }
+            self.fetch(cache, url, surface, process)
+        }
+
         fn open() -> Result<Self, Error> {
             let governor = Governor::open().map_err(|_| governor_error())?;
             let http = Client::builder()
@@ -2772,94 +2891,80 @@ pub(crate) mod learning {
 
     // --------------------------------------------------------------- requests
 
-    pub(crate) fn with_tree_response<T>(
+    /// Production entry: resolve the pinned revision and then admit its tree
+    /// through one opened transport. Every tree-dependent command enters here
+    /// once, so no transport is opened without a request to make.
+    pub(crate) fn with_revision_tree<T>(
         spec: &SourceSpec,
+        revision: &Revision,
         online: bool,
         process: impl FnOnce(&Response, &ObservedIdentity, &Url) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let cache = ResponseCache::open()?;
-        with_resolved_tree(&cache, spec, online, process)
+        let transport = Transport::open()?;
+        with_resolved_revision(&cache, Some(&transport), spec, revision, online, process)
     }
 
-    pub(crate) fn resolved_tree_sha(response: &Response, expected: &Url) -> Result<String, Error> {
-        if response.url != expected.as_str() || response.status != 200 {
-            return Err(upstream_parse());
-        }
-        if !response
-            .headers
-            .get("content-type")
-            .is_some_and(|value| json_media_type(value))
-        {
-            return Err(unexpected_content());
-        }
-        #[derive(Deserialize)]
-        struct ObjectId {
-            sha: String,
-        }
-        #[derive(Deserialize)]
-        struct CommitData {
-            tree: ObjectId,
-        }
-        #[derive(Deserialize)]
-        struct Commit {
-            sha: String,
-            commit: CommitData,
-        }
-        let commit: Commit =
-            serde_json::from_slice(&response.body).map_err(|_| upstream_parse())?;
-        if !valid_upstream_sha(&commit.sha)
-            || !valid_upstream_sha(&commit.commit.tree.sha)
-            || commit.sha.len() != commit.commit.tree.sha.len()
-        {
-            return Err(upstream_parse());
-        }
-        Ok(commit.commit.tree.sha)
-    }
-
-    fn with_resolved_tree<T>(
+    fn with_resolved_revision<T>(
         cache: &ResponseCache,
+        transport: Option<&Transport>,
         spec: &SourceSpec,
+        revision: &Revision,
         online: bool,
         process: impl FnOnce(&Response, &ObservedIdentity, &Url) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        enum Resolution<T> {
-            Tree(String),
-            Degraded(T),
-        }
-        let commit_url = spec.commit_url()?;
+        let Some(transport) = transport else {
+            return Err(governor_error());
+        };
+        // The reviewed commit object, not the mutable branch head, is what
+        // this client resolves: an upstream push cannot change the inventory.
+        let commit_url = spec.commit_url_at(revision.commit)?;
         let mut process = Some(process);
-        // A branch resolves to a commit, not a tree object. Keep that response
-        // separate from the immutable tree request and never waive root proof.
-        let resolution =
-            cache.get(
-                &commit_url,
-                Surface::Commit,
-                online,
-                |response, _| match resolved_tree_sha(response, &commit_url) {
-                    Ok(tree_sha) => Ok(Resolution::Tree(tree_sha)),
-                    Err(_) => {
-                        let identity = ObservedIdentity {
-                            surface: Surface::Commit,
-                            tree: None,
-                            tree_error: Some("commit_tree_unresolved"),
-                            blob_sha: None,
-                        };
-                        let output = process.take().expect("one resolution consumer")(
-                            response,
-                            &identity,
-                            &commit_url,
-                        )?;
-                        Ok(Resolution::Degraded(output))
-                    }
-                },
-            )?;
-        match resolution {
-            Resolution::Degraded(output) => Ok(output),
-            Resolution::Tree(tree_sha) => {
+        // The reviewed commit object is resolved in cache-only mode. A missing
+        // or unresolvable commit is degraded evidence, exactly like a tree that
+        // fails its own root proof, so a caller never gets an offline miss.
+        let resolved = match cache.load(&commit_url) {
+            Ok(Some((response, _))) => {
+                let ok = resolved_revision(&response, &commit_url, revision).ok();
+                Some((response, ok))
+            }
+            Ok(None) | Err(_) => None,
+        };
+        match resolved {
+            Some((response, Some(tree_sha))) => {
                 let url = spec.tree_at(&tree_sha)?;
-                cache.get(&url, Surface::Tree, online, |response, identity| {
-                    process.expect("unconsumed tree consumer")(response, identity, &url)
+                transport.cache_get(cache, &url, Surface::Tree, online, |response, identity| {
+                    process.take().expect("unconsumed tree consumer")(response, identity, &url)
                 })
+            }
+            Some((response, None)) => {
+                let identity = ObservedIdentity {
+                    surface: Surface::Commit,
+                    tree: None,
+                    tree_error: Some("commit_tree_unresolved"),
+                    blob_sha: None,
+                };
+                process.take().expect("one resolution consumer")(&response, &identity, &commit_url)
+            }
+            None => {
+                let identity = ObservedIdentity {
+                    surface: Surface::Commit,
+                    tree: None,
+                    tree_error: Some("commit_tree_unresolved"),
+                    blob_sha: None,
+                };
+                let response = Response {
+                    url: commit_url.to_string(),
+                    status: 0,
+                    headers: BTreeMap::new(),
+                    body: Vec::new(),
+                    sha256: sha256_hex(b""),
+                    fetched_at_unix_ms: unix_ms().unwrap_or(0),
+                    cache_status: CacheStatus::Miss,
+                    revalidated_at_unix_ms: None,
+                    revalidation_status: None,
+                };
+                process.take().expect("one resolution consumer")(&response, &identity, &commit_url)
             }
         }
     }
@@ -4358,6 +4463,14 @@ const SOURCE: learning::SourceSpec = learning::SourceSpec {
     branch: "master",
 };
 
+/// The reviewed upstream revision: one commit and the tree it declares.
+/// Every tree-dependent command resolves this revision instead of following
+/// the branch, so an upstream push cannot silently change the inventory.
+pub(crate) const REVISION: learning::Revision = learning::Revision {
+    commit: "e51ad2e3db5273ad5fa1af2bea35ddb55646a87a",
+    tree: "dc0a557442e6e48198ee6f074538256e6308df26",
+};
+
 const TYPE_LABEL: &str = "welearn_material_inventory";
 const SEARCH_TYPE_LABEL: &str = "welearn_material_search";
 const RAW_TYPE_LABEL: &str = "welearn_material_bytes";
@@ -4615,7 +4728,7 @@ pub fn materials(input: &str, online: bool) -> Result<Value, Error> {
         .as_object()
         .ok_or_else(|| learning::invalid_input("the materials request must be an object"))?;
     learning::only_keys(object, &[])?;
-    learning::with_tree_response(&SOURCE, online, |response, identity, url| {
+    learning::with_revision_tree(&SOURCE, &REVISION, online, |response, identity, url| {
         learning::inventory_output(&SOURCE, TYPE_LABEL, url, response, identity, &classify)
     })
 }
@@ -4624,7 +4737,7 @@ pub fn materials(input: &str, online: bool) -> Result<Value, Error> {
 /// before any cache or network admission.
 pub fn search(input: &str, online: bool) -> Result<Value, Error> {
     let request = parse_search_input(input)?;
-    learning::with_tree_response(&SOURCE, online, |response, identity, url| {
+    learning::with_revision_tree(&SOURCE, &REVISION, online, |response, identity, url| {
         learning::search_output(
             &SOURCE,
             SEARCH_TYPE_LABEL,
@@ -4657,7 +4770,7 @@ enum Admission {
 /// refused before any byte request is made.
 pub fn fetch(input: &str, online: bool) -> Result<Value, Error> {
     let request = parse_fetch_input(input)?;
-    let admission = learning::with_tree_response(&SOURCE, online, |response, identity, _| {
+    let admission = learning::with_revision_tree(&SOURCE, &REVISION, online, |response, identity, _| {
         match identity.tree() {
             Some(admitted) => {
                 let tree_sha = admitted.tree_sha.as_str();
