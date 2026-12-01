@@ -2931,7 +2931,7 @@ pub(crate) mod learning {
             Ok(None) | Err(_) => None,
         };
         match resolved {
-            Some((response, Some(tree_sha))) => {
+            Some((_response, Some(tree_sha))) => {
                 let url = spec.tree_at(&tree_sha)?;
                 transport.cache_get(cache, &url, Surface::Tree, online, |response, identity| {
                     process.take().expect("unconsumed tree consumer")(response, identity, &url)

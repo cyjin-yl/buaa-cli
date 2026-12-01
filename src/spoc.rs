@@ -10,6 +10,13 @@
 //! Only sanitized structural and retrieval facts leave the private cache;
 //! bodies, input names and values are never output, logged or published.
 //! Scripts are not executed. No authentication is attempted.
+//!
+//! `inventory` is an offline intent ledger only. No source establishes an
+//! authenticated SPOC course-inventory session, endpoint or payload, so the
+//! operation records a caller-asserted intent under an idempotency key and
+//! names the gate an operator still has to satisfy. It performs no request,
+//! lists no course and downloads nothing, whatever cache mode the caller
+//! passes.
 use crate::html::{ScriptKind, script_kind};
 use crate::net::{
     ArchiveClient, CacheMode, Error, Response, SPOC_ENTRY_URL, SPOC_ROOT_URL,
@@ -33,6 +40,23 @@ const SCRIPT_MIMES: [&str; 2] = ["text/javascript", "application/javascript"];
 const REFERENCE_POLICY: &str = "declaration_is_rebound_to_the_entry_bytes_observed_for_this_request; --refresh revalidates that declaration before any retained immutable script bytes are replayed; offline_replay_reports_a_retained_snapshot_without_claiming_currency";
 
 const SURFACE_PAGES: [(&str, &str); 2] = [(SPOC_ROOT_URL, "root"), (SPOC_ENTRY_URL, "entry")];
+const INVENTORY_KEY_DOMAIN: &str = "spoc-inventory-v1";
+const MAX_INVENTORY_INPUT: usize = 16 * 1024;
+const MAX_INVENTORY_IDENTITY: usize = 200;
+const MAX_INVENTORY_LEDGER: usize = 1024;
+const LEDGER_KEY_LEN: usize = 64;
+const INVENTORY_GATE: &str = "authorized_spoc_session_contract";
+const INVENTORY_EVIDENCE: &str = "caller_assertion_offline_ledger_admission_only";
+const INVENTORY_NOT_CLAIMED: [&str; 8] = [
+    "authenticated_spoc_session",
+    "course_inventory_read",
+    "course_list",
+    "material_download",
+    "attendance",
+    "course_completion",
+    "remote_postcondition",
+    "credential_delivery",
+];
 
 fn unavailable() -> Error {
     Error::new(
@@ -520,6 +544,126 @@ pub(crate) fn script_with_client(
         })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryInput {
+    course_id: String,
+    #[serde(default, deserialize_with = "present_or_none")]
+    sub_id: Option<String>,
+    #[serde(default, deserialize_with = "present_or_none")]
+    term: Option<String>,
+    #[serde(default)]
+    previous_ledger: Vec<String>,
+    #[serde(default)]
+    reconfirm: bool,
+}
+
+/// An absent optional identity and an explicit `null` name the same fact, so
+/// they must hash to the same key.
+fn present_or_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.filter(|text| !text.is_empty()))
+}
+
+fn valid_inventory_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_INVENTORY_IDENTITY
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_inventory_ledger_key(value: &str) -> bool {
+    value.len() == LEDGER_KEY_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn invalid_inventory() -> Error {
+    Error::new(
+        "invalid_input",
+        "invalid spoc inventory stdin JSON: expected an object with course_id, optional sub_id, optional term (four ASCII digits then 1, 2 or 3), previous_ledger of at most 1024 64-hex keys and reconfirm; no credential is accepted",
+    )
+}
+
+fn inventory_key(input: &InventoryInput) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [
+        INVENTORY_KEY_DOMAIN.as_bytes(),
+        input.course_id.as_bytes(),
+        input.sub_id.as_deref().unwrap_or("").as_bytes(),
+        input.term.as_deref().unwrap_or("").as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Admit one caller-asserted course-inventory intent into a caller-owned
+/// idempotency ledger.
+///
+/// No session, endpoint or payload is established by any source, so nothing
+/// here reaches a transport. `online` is accepted for command-shape
+/// compatibility and changes nothing: the receipt is identical for either
+/// value. The caller owns ledger persistence.
+pub fn inventory(input: &str, online: bool) -> Result<Value, Error> {
+    if input.len() > MAX_INVENTORY_INPUT {
+        return Err(invalid_inventory());
+    }
+    let value: Value = match serde_json::from_str::<Value>(input) {
+        Ok(value) if value.is_object() => value,
+        _ => return Err(invalid_inventory()),
+    };
+    let request: InventoryInput = serde_json::from_value(value).map_err(|_| invalid_inventory())?;
+    if !valid_inventory_identity(&request.course_id)
+        || request
+            .sub_id
+            .as_deref()
+            .is_some_and(|sub_id| !valid_inventory_identity(sub_id))
+        || request
+            .term
+            .as_deref()
+            .is_some_and(|term| !crate::timetable::valid_term_code(term))
+        || request.previous_ledger.len() > MAX_INVENTORY_LEDGER
+        || !request
+            .previous_ledger
+            .iter()
+            .all(|key| valid_inventory_ledger_key(key))
+    {
+        return Err(invalid_inventory());
+    }
+    let key = inventory_key(&request);
+    let duplicate = request.previous_ledger.iter().any(|entry| entry == &key);
+    let mut ledger = request.previous_ledger.clone();
+    if !ledger.iter().any(|entry| entry == &key) {
+        ledger.push(key.clone());
+    }
+    let _ = online;
+    Ok(json!({
+        "schema_version": 1,
+        "type": "spoc_inventory_intent",
+        "result": "inventory_intent_admitted",
+        "course_id": request.course_id,
+        "sub_id": request.sub_id,
+        "term": request.term,
+        "idempotency_key": key,
+        "admitted": !duplicate || request.reconfirm,
+        "reconfirmed": request.reconfirm && duplicate,
+        "lifecycle_ledger": ledger,
+        "required_gate": INVENTORY_GATE,
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "evidence_basis": INVENTORY_EVIDENCE,
+        "not_claimed": INVENTORY_NOT_CLAIMED,
+    }))
+}
+
 fn form_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
@@ -683,6 +827,44 @@ pub fn schema() -> Value {
                     "pages":{"type":"array","minItems":1,"maxItems":2,"items":page_schema()}
                 }
             }
+        },
+        "inventory": {
+            "input":{
+                "type":"object","additionalProperties":false,"required":["course_id"],
+                "description":"Offline intent ledger only. Exactly one JSON object on stdin; --online is accepted and performs no request.",
+                "properties":{
+                    "course_id":{"type":"string","minLength":1,"maxLength":MAX_INVENTORY_IDENTITY,"description":"Caller-asserted course identity. Opaque text without control characters; its meaning on SPOC is not established."},
+                    "sub_id":{"type":["string","null"],"maxLength":MAX_INVENTORY_IDENTITY,"description":"Optional caller-asserted teaching-class identity; absent and null are the same key input."},
+                    "term":{"type":["string","null"],"pattern":"^[0-9]{4}[123]$","description":"Optional term code: four ASCII digits then 1, 2 or 3."},
+                    "previous_ledger":{"type":"array","maxItems":MAX_INVENTORY_LEDGER,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"},"description":"Caller-prior idempotency keys. A matching key is refused unless reconfirm is true. The caller owns ledger persistence."},
+                    "reconfirm":{"type":"boolean","description":"Required to re-admit a key already present in previous_ledger. Default false."}
+                }
+            },
+            "output":{
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object","additionalProperties":false,
+                "required":["schema_version","type","result","course_id","sub_id","term","idempotency_key","admitted","reconfirmed","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","not_claimed"],
+                "properties":{
+                    "schema_version":{"const":1},
+                    "type":{"const":"spoc_inventory_intent"},
+                    "result":{"const":"inventory_intent_admitted"},
+                    "course_id":{"type":"string"},
+                    "sub_id":{"type":["string","null"]},
+                    "term":{"type":["string","null"]},
+                    "idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "admitted":{"type":"boolean","description":"False when the key was already in previous_ledger and reconfirm was not supplied."},
+                    "reconfirmed":{"type":"boolean"},
+                    "lifecycle_ledger":{"type":"array","minItems":1,"maxItems":MAX_INVENTORY_LEDGER,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                    "required_gate":{"const":INVENTORY_GATE},
+                    "remote_request":{"const":false},
+                    "network_requests_performed":{"const":false},
+                    "write_operations_performed":{"const":false},
+                    "remote_postcondition":{"const":"unknown"},
+                    "evidence_basis":{"const":INVENTORY_EVIDENCE},
+                    "not_claimed":{"type":"array","items":{"type":"string"}}
+                }
+            },
+            "network":"None. Offline intent ledger; --online changes nothing and no session, endpoint or payload is established."
         }
     })
 }
@@ -955,6 +1137,54 @@ mod tests {
         }
         assert_eq!(emitted, required);
         assert_eq!(declared["properties"]["scope"]["const"], "entry");
+    }
+
+    #[test]
+    fn inventory_admits_a_typed_intent_into_a_caller_owned_ledger() {
+        let first = inventory(r#"{"course_id":"C-101"}"#, false).unwrap();
+        assert_eq!(first["result"], "inventory_intent_admitted");
+        assert_eq!(first["admitted"], true);
+        assert_eq!(first["remote_request"], false);
+        assert_eq!(first["network_requests_performed"], false);
+        assert_eq!(first["remote_postcondition"], "unknown");
+        assert_eq!(first["required_gate"], "authorized_spoc_session_contract");
+        let key = first["idempotency_key"].as_str().unwrap().to_owned();
+        assert_eq!(key.len(), 64);
+
+        // --online changes nothing: the intent never reaches a transport.
+        let online = inventory(r#"{"course_id":"C-101"}"#, true).unwrap();
+        assert_eq!(online["idempotency_key"], key);
+        assert_eq!(online["network_requests_performed"], false);
+
+        // An already-admitted key is refused unless explicitly reconfirmed.
+        let replay = json!({"course_id":"C-101","previous_ledger":[key.clone()]});
+        assert_eq!(inventory(&replay.to_string(), false).unwrap()["admitted"], false);
+        let reconfirm = json!({"course_id":"C-101","previous_ledger":[key.clone()],"reconfirm":true});
+        assert_eq!(inventory(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+
+        // Every identity field changes the key; absent and null agree.
+        let with_sub = inventory(r#"{"course_id":"C-101","sub_id":"S-9"}"#, false).unwrap();
+        assert_ne!(with_sub["idempotency_key"], key);
+        let null_sub = inventory(r#"{"course_id":"C-101","sub_id":null}"#, false).unwrap();
+        assert_eq!(null_sub["idempotency_key"], key);
+        let with_term = inventory(r#"{"course_id":"C-101","term":"20261"}"#, false).unwrap();
+        assert_ne!(with_term["idempotency_key"], key);
+    }
+
+    #[test]
+    fn inventory_refuses_malformed_identity_ledger_and_credentials() {
+        for input in [
+            r#"{}"#,
+            r#"[]"#,
+            r#"{"course_id":""}"#,
+            r#"{"course_id":"C","term":"2026"}"#,
+            r#"{"course_id":"C","term":"20264"}"#,
+            r#"{"course_id":"C","previous_ledger":["short"]}"#,
+            r#"{"course_id":"C","github_token":"t"}"#,
+            r#"{"course_id":"C","unknown":1}"#,
+        ] {
+            assert_eq!(inventory(input, false).unwrap_err().code, "invalid_input", "{input}");
+        }
     }
 
     #[test]

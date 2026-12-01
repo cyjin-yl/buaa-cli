@@ -275,7 +275,7 @@
       "id": "spoc",
       "title": "SPOC materials/video/PPT/subtitles",
       "status": "partial-live-verified",
-      "acceptance": "Authorized course inventory and byte-verified downloads with provenance; never fabricate attendance or course completion.",
+      "acceptance": "Sanitized public-surface metadata for the SPOC origin, and typed course-inventory intents admitted into a caller-owned idempotency ledger; never fabricate attendance or course completion, and never claim an authorised inventory the sources do not establish.",
       "sources": [
         "https://github.com/peter-erer/buaa-spoc-helper",
         "https://github.com/aleafofwutong/BBUAA",
@@ -285,6 +285,11 @@
       "blocker": "Governed public entry and source-bound JavaScript observation are verified, including one private immutable app bundle and offline metadata reuse. This is public contract evidence, not an authenticated service. A verified current course/session/material read contract, accessible authorized course inventory and private credential delivery are still required. No course/media endpoint or download permission is inferred from script bytes or historical catalog links.",
       "blocker_issue": "https://github.com/cyjin-yl/buaa-cli/issues/42",
       "evidence": {
+        "inventory_intent_2026_12_02": {
+          "command": "buaa spoc inventory",
+          "implemented": "Validates a typed course-inventory intent (course_id, optional sub_id, optional term code), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. Absent and explicit-null optional fields hash identically; the public surface and script operations are unchanged.",
+          "boundary": "No source establishes a SPOC session contract, inventory endpoint or payload (SPOC is not a CAS relying party and the known courseapi paths belong to the classroom host), so no read is attempted. The receipt reports remote_request false, remote_postcondition unknown, required_gate authorized_spoc_session_contract and an explicit not_claimed list covering session, course list, material download, attendance and completion."
+        },
         "public_surface_online_2026_11_09": {
           "command": "buaa spoc surface root --online",
           "observed": "Exit 0 over the governed public-surface lease: publisher 北京航空航天大学, scope public surface only, no authentication, no private content. Confirms the 2026-10-18/21 surface reads remain reproducible on the current binary; no course inventory or authorized download was performed, so the authenticated material path stays partial.",
@@ -737,8 +742,13 @@
       "title": "Seminar-room reservations",
       "status": "partial-live-verified",
       "summary": "Seminar-room venue/sites/slots/orders (cgyy)",
-      "acceptance": "Read venues and sites, personal order pages, daily slot availability and code tables over governed HTTPS with a caller-supplied session.",
+      "acceptance": "Read venues and sites, personal order pages, daily slot availability and code tables over governed HTTPS with a caller-supplied session, and admit typed reserve/cancel intents into a caller-owned idempotency ledger that is never transmitted.",
       "evidence": {
+        "reservation_intent_2026_12_02": {
+          "command": "buaa venue reserve|cancel",
+          "implemented": "Validates a typed reservation intent (venue_site_id, date, HH:MM slot bounds, reservation_id for a cancel), derives a 64-hex idempotency key over exactly those fields, and admits it into a caller-owned ledger. A repeated key is refused unless reconfirm is true. Read operations refuse slot bounds, so the read contract is unchanged.",
+          "boundary": "No source establishes a venue reservation endpoint, request body or postcondition, so nothing is transmitted: the receipt reports remote_request false, network_requests_performed false, write_operations_performed false, remote_postcondition unknown and required_gate live_venue_session_token_and_slot_recheck. --online changes nothing."
+        },
         "live_protocol_2026_11_20": "The native CLI returned venue, order and code-table data. After admitting date-keyed room arrays and removing the issued day token, the native day read returned seven time slots and twelve room rows with the token absent from output."
       }
     },
@@ -747,8 +757,13 @@
       "title": "Library seat availability and bookings",
       "status": "partial-live-verified",
       "summary": "Library seat browse/bookings (booking.lib)",
-      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token.",
+      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed seat reserve/cancel intents into a caller-owned idempotency ledger that is never transmitted.",
       "evidence": {
+        "reservation_intent_2026_12_02": {
+          "command": "buaa libbook reserve|cancel",
+          "implemented": "Validates a typed seat-reservation intent (area_id, day, HH:MM slot bounds, plus seat_id and reservation_id for a cancel), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. The five read operations are untouched.",
+          "boundary": "No source establishes a seat-reservation endpoint, request body or postcondition; the existing POST verb carries query fields for reads only. Nothing is transmitted, and the receipt reports remote_request false, write_operations_performed false, remote_postcondition unknown and required_gate live_library_token_and_seat_availability_recheck."
+        },
         "live_protocol_2026_11_20": "The operator account completed the external login and token exchange. The native CLI returned library availability and an empty personal booking list. Offline coverage includes all five read operations."
       }
     },
@@ -4789,7 +4804,9 @@
       "title": "Lesson replay bundle and projection slide PDF",
       "status": "implemented-offline",
       "acceptance": "Export one authorized local replay into a new private directory with an intact original, 16 kHz mono WAV, timed transcript, timestamped JPEGs, and a stable-change slide PDF when an explicit projection stream is supplied. Preserve native frame timing and report incomplete derivation stages.",
-      "sources": ["docs/RECORDINGS.md#lesson-replay-export"],
+      "sources": [
+        "docs/RECORDINGS.md#lesson-replay-export"
+      ],
       "evidence": {
         "command": "buaa recordings export [--online]",
         "offline_regression": "The complete recording export, subtitle export and replay receipt integration files passed 12 tests. A synthetic two-video-track MP4 preserved the WAV tail, exported camera frames at 0, 4, 8 and 12 seconds, and produced slide pages at 0 and 8 seconds despite pointer motion and a brief flash. A missing projection yielded a partial export. A gapped audio stream retained 31,744 silent samples and a literal comparison remained in JSON when SRT refused it.",
@@ -4806,9 +4823,14 @@
       "id": "recordings-slides",
       "title": "Governed classroom native PPT image download",
       "status": "implemented-offline",
-      "parent_items": ["recordings", "recordings-export"],
+      "parent_items": [
+        "recordings",
+        "recordings-export"
+      ],
       "acceptance": "Use the classroom session and the selected lesson's resource_guid to download the ordered native PPT images into owner-only storage. Retain the original bytes and an index of timestamps, content types, lengths and digests. Report an empty native index or partial acquisition explicitly.",
-      "sources": ["docs/RECORDINGS.md#download-the-independent-ppt-video-or-native-slide-images"],
+      "sources": [
+        "docs/RECORDINGS.md#download-the-independent-ppt-video-or-native-slide-images"
+      ],
       "evidence": {
         "command": "buaa recordings slides --online",
         "source_observation": "One authorized MSA replay returned 131 distinct native slide image URLs and timestamps. Camoufox bound the search-ppt request to the selected lesson and its resource_guid. A complete original JPEG was fetched from the reviewed resource host without a classroom cookie.",

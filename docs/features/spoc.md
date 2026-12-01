@@ -1,0 +1,46 @@
+# SPOC: public surface and course-inventory intents
+
+`buaa spoc` inspects the public surface of `spoc.buaa.edu.cn`. It never
+authenticates, never executes JavaScript and never emits page bodies, field
+names or values.
+
+## Public surface
+
+| Operation | What it returns |
+| --- | --- |
+| `surface [root\|entry]` | Status, MIME, byte length, SHA-256, `<title>`, form action and field count, declared script hints |
+| `script` | Metadata for one declared app bundle, after the current entry bytes declare that exact URL |
+
+Both are governed, cookie-free reads under the shared governor. A non-200, a
+non-`text/html` (or non-JS) body, or an oversized body yields a refusal rather
+than partial data.
+
+## Course-inventory intents
+
+The acceptance text asks for an *authorized course inventory*. **No source
+establishes a SPOC session contract, inventory endpoint or payload**: SPOC is
+not a CAS relying party, the `newSpoc` cookie's role in authentication is
+unknown, and the only known `courseapi/v3` paths belong to the classroom
+host, not SPOC. So no inventory read is attempted.
+
+```sh
+printf '%s' '{"course_id":"C-101","term":"20261"}' | buaa spoc inventory
+```
+
+`buaa spoc inventory` validates a typed intent (course identity, optional
+teaching-class identity, optional term code), derives a 64-hex idempotency key
+over exactly those fields, and admits it into a caller-owned ledger. The
+receipt reports `remote_request: false`, `network_requests_performed: false`,
+`write_operations_performed: false`, `remote_postcondition: "unknown"`,
+`required_gate: "authorized_spoc_session_contract"`, and a `not_claimed` list
+that names what this is not: no authenticated session, no course inventory
+read, no course list, no material download, no attendance, no course
+completion.
+
+An absent optional field and an explicit `null` produce the same key.
+`--online` is accepted and changes nothing; a repeated key is refused unless
+`reconfirm: true` is supplied.
+
+Closing the loop requires a governed, authorised observation of the real SPOC
+XHR traffic (or an explicit decision to statically inspect the retained
+bundle) before any session or endpoint contract can be written.

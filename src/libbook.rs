@@ -1,6 +1,8 @@
-//! Read-only library seat availability and the caller's bookings. The caller
-//! supplies an invocation-only token through JSON stdin; this module never logs
-//! in, refreshes credentials, reserves a seat or cancels a booking.
+//! Library seat availability and the caller's bookings, read with an
+//! invocation-only token and never logging in or refreshing credentials. No
+//! source establishes a seat-reservation endpoint, so reserve/cancel is
+//! admitted as an offline intent into a caller-owned ledger and never
+//! transmitted.
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
@@ -144,6 +146,8 @@ struct Payload {
     library_id: Option<Text>,
     #[serde(default, deserialize_with = "present")]
     area_id: Option<Text>,
+    #[serde(default, deserialize_with = "present")]
+    seat_id: Option<Text>,
     #[serde(default, deserialize_with = "present")]
     start: Option<Text>,
     #[serde(default, deserialize_with = "present")]
@@ -560,6 +564,157 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     Ok(value)
 }
 
+// ------------------------------------------------------- reservation intents
+//
+// No source establishes a seat-reservation endpoint, request body or
+// postcondition, so a write is never transmitted; the intent is admitted into
+// a caller-owned ledger, exactly like the enrol and contribution contracts.
+
+const MAX_LEDGER: usize = 1024;
+const MAX_IDENTITY: usize = 200;
+const INTENT_GATE: &str = "live_library_token_and_seat_availability_recheck";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Intent {
+    Reserve,
+    Cancel,
+}
+impl Intent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reserve => "reserve",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentInput<'a> {
+    operation: Intent,
+    #[serde(default, borrow, deserialize_with = "present")]
+    payload: Option<&'a RawValue>,
+    #[serde(default, deserialize_with = "present")]
+    reservation_id: Option<String>,
+    #[serde(default)]
+    previous_ledger: Vec<String>,
+    #[serde(default)]
+    reconfirm: bool,
+}
+
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_IDENTITY
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_ledger_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn invalid_intent() -> Error {
+    Error::new(
+        "invalid_input",
+        "invalid library reservation intent: operation reserve|cancel with area_id, day, start and end (plus seat_id and reservation_id for cancel); no credential is accepted",
+    )
+}
+
+fn intent_key(input: &IntentInput<'_>, payload: &Payload) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [
+        b"libbook-reservation-v1".as_slice(),
+        input.operation.name().as_bytes(),
+        payload.area_id.as_deref().unwrap_or("").as_bytes(),
+        payload.day.as_deref().unwrap_or("").as_bytes(),
+        payload.start.as_deref().unwrap_or("").as_bytes(),
+        payload.end.as_deref().unwrap_or("").as_bytes(),
+        payload.seat_id.as_deref().unwrap_or("").as_bytes(),
+        input.reservation_id.as_deref().unwrap_or("").as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Admit one typed library seat-reservation intent into a caller-owned ledger.
+pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
+    let request: IntentInput<'_> = parse_object(input).map_err(|_| invalid_intent())?;
+    let payload: Payload = request
+        .payload
+        .map(|raw| parse_object(raw.get()))
+        .transpose()
+        .map_err(|_| invalid_intent())?
+        .unwrap_or_default();
+    // Read-only expectations do not apply here, so the slot fields are checked
+    // directly instead of through `Payload::validate`.
+    if payload.area_id.as_deref().is_none_or(|id| !valid_identity(id))
+        || payload.day.as_deref().is_none_or(|day| !valid_day(day))
+        || payload.start.as_deref().is_none_or(|time| !valid_time(time))
+        || payload.end.as_deref().is_none_or(|time| !valid_time(time))
+        || matches!((&payload.start, &payload.end), (Some(start), Some(end)) if start >= end)
+        || payload.session.is_some()
+        || payload.library_id.is_some()
+        || payload.page.is_some()
+        || payload.size.is_some()
+        || request.previous_ledger.len() > MAX_LEDGER
+        || !request.previous_ledger.iter().all(|key| valid_ledger_key(key))
+    {
+        return Err(invalid_intent());
+    }
+    match request.operation {
+        Intent::Reserve => {
+            if payload.seat_id.is_some() || request.reservation_id.is_some() {
+                return Err(invalid_intent());
+            }
+        }
+        Intent::Cancel => {
+            let id = request.reservation_id.as_deref().ok_or_else(invalid_intent)?;
+            if !valid_identity(id)
+                || payload.seat_id.as_deref().is_none_or(|seat| !valid_identity(seat))
+            {
+                return Err(invalid_intent());
+            }
+        }
+    }
+    let _ = online;
+    let key = intent_key(&request, &payload);
+    let duplicate = request.previous_ledger.iter().any(|entry| entry == &key);
+    let mut ledger = request.previous_ledger.clone();
+    if !duplicate {
+        ledger.push(key.clone());
+    }
+    Ok(json!({
+        "schema_version": 1,
+        "type": "libbook_reservation_intent",
+        "result": "reservation_intent_admitted",
+        "operation": request.operation.name(),
+        "area_id": payload.area_id,
+        "day": payload.day,
+        "start": payload.start,
+        "end": payload.end,
+        "seat_id": payload.seat_id,
+        "reservation_id": request.reservation_id,
+        "idempotency_key": key,
+        "admitted": !duplicate || request.reconfirm,
+        "reconfirmed": request.reconfirm && duplicate,
+        "lifecycle_ledger": ledger,
+        "required_gate": INTENT_GATE,
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "performed_by": "external_authorized_workflow",
+        "evidence_basis": "caller_assertion_offline_ledger_admission_only",
+        "not_claimed": ["seat_reserved", "seat_held", "remote_confirmation"],
+    }))
+}
+
 fn input_schema(online: bool) -> Value {
     let variants: Vec<_> = Operation::ALL
         .into_iter().map(|operation| {
@@ -600,7 +755,26 @@ pub fn schema() -> Value {
             "write_performed":{"const":false},"entries":{"type":"array","items":{"type":"object"}},
             "total":{"type":"integer","minimum":0},"response":{"type":"object"},"reason":{"type":"string"},
             "operation":{"enum":["libraries","areas","area","seats","bookings"]},"network_performed":{"type":"boolean"},
-            "fallback_reason":{"type":"string"},"raw_evidence":{"type":"object"}},"additionalProperties":false}})
+            "fallback_reason":{"type":"string"},"raw_evidence":{"type":"object"}},"additionalProperties":false},
+        "reservation":{"description":"Offline seat-reservation-intent ledger. No source establishes a booking write endpoint, body or postcondition, so nothing is transmitted.",
+            "input":{"type":"object","additionalProperties":false,"required":["operation","payload"],
+                "properties":{"operation":{"enum":["reserve","cancel"]},
+                    "payload":{"type":"object","additionalProperties":false,"required":["area_id","day","start","end"],"properties":{
+                        "area_id":{"type":"string"},"day":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},
+                        "seat_id":{"type":["string","null"]}}},
+                    "reservation_id":{"type":["string","null"]},
+                    "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                    "reconfirm":{"type":"boolean"}}},
+            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis"],
+                "properties":{"type":{"const":"libbook_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
+                    "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "admitted":{"type":"boolean"},"reconfirmed":{"type":"boolean"},
+                    "lifecycle_ledger":{"type":"array","items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                    "required_gate":{"const":"live_library_token_and_seat_availability_recheck"},
+                    "remote_request":{"const":false},"network_requests_performed":{"const":false},
+                    "write_operations_performed":{"const":false},"remote_postcondition":{"const":"unknown"},
+                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"}}},
+            "network":"None. Offline intent ledger; --online changes nothing."}})
 }
 
 #[cfg(test)]
@@ -884,4 +1058,61 @@ mod tests {
             assert_eq!(payload["properties"]["session"]["additionalProperties"], false);
         }
     }
+
+    #[test]
+    fn reservation_intent_is_admitted_into_a_caller_owned_ledger() {
+        let first = reservation(
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(first["result"], "reservation_intent_admitted");
+        assert_eq!(first["admitted"], true);
+        assert_eq!(first["remote_request"], false);
+        assert_eq!(first["network_requests_performed"], false);
+        assert_eq!(first["remote_postcondition"], "unknown");
+        assert_eq!(first["required_gate"], "live_library_token_and_seat_availability_recheck");
+        let key = first["idempotency_key"].as_str().unwrap().to_owned();
+        assert_eq!(key.len(), 64);
+
+        let online = reservation(
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(online["idempotency_key"], key);
+        assert_eq!(online["network_requests_performed"], false);
+
+        // A cancel names the seat and the reservation, and hashes differently.
+        let cancel = reservation(
+            r#"{"operation":"cancel","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"reservation_id":"R-7"}"#,
+            false,
+        )
+        .unwrap();
+        assert_ne!(cancel["idempotency_key"], key);
+        assert_eq!(cancel["admitted"], true);
+
+        let replay = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":[key.clone()]});
+        assert_eq!(reservation(&replay.to_string(), false).unwrap()["admitted"], false);
+        let reconfirm = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":[key],"reconfirm":true});
+        assert_eq!(reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+    }
+
+    #[test]
+    fn reservation_intent_refuses_malformed_or_mistyped_input() {
+        for input in [
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"reservation_id":"R"}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
+            r#"{"operation":"cancel","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-13-02","start":"09:00","end":"11:00"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"11:00","end":"09:00"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":["zz"]}"#,
+            // No credential is accepted on the intent surface.
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","session":{"token":"t"}}}"#,
+        ] {
+            let outcome = reservation(input, false);
+            assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");
+        }
+    }
+
 }

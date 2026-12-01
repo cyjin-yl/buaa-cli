@@ -1,5 +1,8 @@
-//! Read-only seminar-room availability and personal reservations. The caller
-//! supplies an existing access token through stdin; no login, refresh or writes.
+//! Seminar-room availability and personal reservations. Reads are signed
+//! HTTPS GETs with a caller-supplied token and no login, persistence or
+//! refresh. No source establishes a reservation endpoint, so a reserve/cancel
+//! is admitted as an offline intent into a caller-owned ledger and never
+//! transmitted.
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
@@ -130,10 +133,17 @@ struct RunPayload {
     venue_site_id: Option<u64>,
     date: Option<String>,
     code_key: Option<String>,
+    /// Reservation-intent slot bounds. Read operations never declare these, so
+    /// `validate()` refuses them there; the intent path validates them itself.
+    start: Option<String>,
+    end: Option<String>,
 }
 impl RunPayload {
     fn validate(&self) -> Result<(), Error> {
         if self.size.is_some_and(|size| !(1..=1000).contains(&size))
+            || self.start.as_deref().is_some_and(|time| !valid_clock(time))
+            || self.end.as_deref().is_some_and(|time| !valid_clock(time))
+            || matches!((&self.start, &self.end), (Some(start), Some(end)) if start >= end)
             || self.venue_site_id == Some(0)
             || self.date.as_ref().is_some_and(|date| {
                 date.len() != 10
@@ -157,6 +167,10 @@ impl RunPayload {
     }
 
     fn parameters(&self, operation: Operation) -> Result<BTreeMap<String, Value>, Error> {
+        if self.start.is_some() || self.end.is_some() {
+            // Slot bounds belong to a reservation intent, never to a read.
+            return Err(invalid());
+        }
         Ok(match operation {
             Operation::Venues => BTreeMap::new(),
             Operation::Orders => BTreeMap::from([
@@ -509,6 +523,167 @@ impl VenueClient {
     }
 }
 
+// ------------------------------------------------------- reservation intents
+//
+// No source establishes a seminar-room reservation endpoint, request body or
+// postcondition, so a write is never transmitted. The intent is admitted into
+// a caller-owned idempotency ledger instead, exactly like the enrol, physics
+// and contribution commit contracts.
+
+const MAX_LEDGER: usize = 1024;
+const MAX_IDENTITY: usize = 200;
+const INTENT_GATE: &str = "live_venue_session_token_and_slot_recheck";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Intent {
+    Reserve,
+    Cancel,
+}
+impl Intent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reserve => "reserve",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentInput {
+    operation: Intent,
+    #[serde(default, deserialize_with = "object")]
+    payload: RunPayload,
+    #[serde(default)]
+    reservation_id: Option<String>,
+    #[serde(default)]
+    previous_ledger: Vec<String>,
+    #[serde(default)]
+    reconfirm: bool,
+}
+
+/// `HH:MM` in 24-hour form, the shape the day read reports its slots in.
+fn valid_clock(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 5
+        && bytes[2] == b':'
+        && bytes[..2].iter().all(u8::is_ascii_digit)
+        && bytes[3..].iter().all(u8::is_ascii_digit)
+        && value[..2].parse::<u8>().is_ok_and(|hour| hour < 24)
+        && value[3..].parse::<u8>().is_ok_and(|minute| minute < 60)
+}
+
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_IDENTITY
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_ledger_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn invalid_intent() -> Error {
+    Error::new(
+        "invalid_input",
+        "invalid venue reservation intent: operation reserve|cancel with venue_site_id, date, start and end (plus reservation_id for cancel); no credential is accepted",
+    )
+}
+
+fn intent_key(input: &IntentInput, start: &str, end: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [
+        b"venue-reservation-v1".as_slice(),
+        input.operation.name().as_bytes(),
+        input.payload.venue_site_id.unwrap_or(0).to_string().as_bytes(),
+        input.payload.date.as_deref().unwrap_or("").as_bytes(),
+        start.as_bytes(),
+        end.as_bytes(),
+        input.reservation_id.as_deref().unwrap_or("").as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Admit one typed seminar-room reservation intent into a caller-owned ledger.
+///
+/// The receipt reports the gate a live write would still need and states that
+/// no request was made. `online` changes nothing: this operation never opens a
+/// transport.
+pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let request: IntentInput = object(&mut deserializer).map_err(|_| invalid_intent())?;
+    deserializer.end().map_err(|_| invalid_intent())?;
+    request.payload.validate().map_err(|_| invalid_intent())?;
+    // A reserve needs the slot it would take; a cancel needs the reservation
+    // it would release and must not carry slot fields of its own.
+    let (start, end) = match request.operation {
+        Intent::Reserve => (
+            request.payload.start.as_deref().ok_or_else(invalid_intent)?,
+            request.payload.end.as_deref().ok_or_else(invalid_intent)?,
+        ),
+        Intent::Cancel => (request.payload.start.as_deref().unwrap_or(""), request.payload.end.as_deref().unwrap_or("")),
+    };
+    if request.payload.venue_site_id.is_none() || request.payload.date.is_none() {
+        return Err(invalid_intent());
+    }
+    match request.operation {
+        Intent::Reserve => {
+            if request.reservation_id.is_some() {
+                return Err(invalid_intent());
+            }
+        }
+        Intent::Cancel => {
+            let id = request.reservation_id.as_deref().ok_or_else(invalid_intent)?;
+            if !valid_identity(id) || request.payload.start.is_some() || request.payload.end.is_some() {
+                return Err(invalid_intent());
+            }
+        }
+    }
+    if request.previous_ledger.len() > MAX_LEDGER
+        || !request.previous_ledger.iter().all(|key| valid_ledger_key(key))
+    {
+        return Err(invalid_intent());
+    }
+    let _ = online;
+    let key = intent_key(&request, start, end);
+    let duplicate = request.previous_ledger.iter().any(|entry| entry == &key);
+    let mut ledger = request.previous_ledger.clone();
+    if !duplicate {
+        ledger.push(key.clone());
+    }
+    Ok(json!({
+        "schema_version": 1,
+        "type": "venue_reservation_intent",
+        "result": "reservation_intent_admitted",
+        "operation": request.operation.name(),
+        "venue_site_id": request.payload.venue_site_id,
+        "date": request.payload.date,
+        "start": if start.is_empty() { Value::Null } else { json!(start) },
+        "end": if end.is_empty() { Value::Null } else { json!(end) },
+        "reservation_id": request.reservation_id,
+        "idempotency_key": key,
+        "admitted": !duplicate || request.reconfirm,
+        "reconfirmed": request.reconfirm && duplicate,
+        "lifecycle_ledger": ledger,
+        "required_gate": INTENT_GATE,
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "performed_by": "external_authorized_workflow",
+        "evidence_basis": "caller_assertion_offline_ledger_admission_only",
+        "not_claimed": ["reservation_created", "slot_held", "payment", "remote_confirmation"],
+    }))
+}
+
 pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     let mut deserializer = serde_json::Deserializer::from_str(input);
     let input: RunInput = object(&mut deserializer).map_err(|_| invalid())?;
@@ -534,8 +709,29 @@ pub fn schema() -> Value {
                 "size":{"type":["integer","null"],"minimum":1,"maximum":1000,"default":10},
                 "venue_site_id":{"type":["integer","null"],"minimum":1,"maximum":u64::MAX},
                 "date":{"type":["string","null"],"format":"date","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-                "code_key":{"type":["string","null"],"minLength":1,"maxLength":200,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"}
+                "code_key":{"type":["string","null"],"minLength":1,"maxLength":200,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},
+                "start":{"type":["string","null"],"pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Reservation-intent slot start. Read operations refuse it."},
+                "end":{"type":["string","null"],"pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Reservation-intent slot end, strictly after start. Read operations refuse it."}
             }}}},
+        "reservation":{"description":"Offline reservation-intent ledger. No source establishes a venue write endpoint, body or postcondition, so nothing is transmitted; the intent is admitted under an idempotency key and the receipt names the gate a live write would still need.",
+            "input":{"type":"object","additionalProperties":false,"required":["operation","payload"],
+                "properties":{"operation":{"enum":["reserve","cancel"]},
+                    "payload":{"type":"object","additionalProperties":false,"required":["venue_site_id","date"],"properties":{
+                        "venue_site_id":{"type":"integer","minimum":1},"date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                        "start":{"type":["string","null"]},"end":{"type":["string","null"]}}},
+                    "reservation_id":{"type":["string","null"]},
+                    "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                    "reconfirm":{"type":"boolean"}}},
+            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis"],
+                "properties":{"type":{"const":"venue_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
+                    "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "admitted":{"type":"boolean"},"reconfirmed":{"type":"boolean"},
+                    "lifecycle_ledger":{"type":"array","items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                    "required_gate":{"const":"live_venue_session_token_and_slot_recheck"},
+                    "remote_request":{"const":false},"network_requests_performed":{"const":false},
+                    "write_operations_performed":{"const":false},"remote_postcondition":{"const":"unknown"},
+                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"}}},
+            "network":"None. Offline intent ledger; --online changes nothing."},
         "online_requires":{"all":["payload.session.access_token"],"day":["payload.venue_site_id","payload.date"],"codes":["payload.code_key"]},
         "authentication":"Existing access_token from protected stdin only; cgAuthorization header, no login, persistence, refresh or retry.",
         "network_policy":{"default":"offline","opt_in":"--online","host":"cgyy.buaa.edu.cn:443","methods":["GET"],"redirects":false,"timeout_seconds":30,"governor":"shared"},
@@ -776,4 +972,66 @@ mod tests {
             assert!(!admitted(&Url::parse(url).unwrap(), None));
         }
     }
+
+    #[test]
+    fn reservation_intent_is_admitted_into_a_caller_owned_ledger() {
+        let first = reservation(
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(first["result"], "reservation_intent_admitted");
+        assert_eq!(first["admitted"], true);
+        assert_eq!(first["remote_request"], false);
+        assert_eq!(first["network_requests_performed"], false);
+        assert_eq!(first["remote_postcondition"], "unknown");
+        assert_eq!(first["required_gate"], "live_venue_session_token_and_slot_recheck");
+        let key = first["idempotency_key"].as_str().unwrap().to_owned();
+        assert_eq!(key.len(), 64);
+
+        // --online must not turn the intent into a request.
+        let online = reservation(
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(online["idempotency_key"], key);
+        assert_eq!(online["network_requests_performed"], false);
+
+        // The same slot with a different date is a different identity.
+        let other = reservation(
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-03","start":"09:00","end":"10:30"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_ne!(other["idempotency_key"], key);
+
+        // A duplicate is refused unless reconfirmed.
+        let replay = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":[key.clone()]});
+        assert_eq!(reservation(&replay.to_string(), false).unwrap()["admitted"], false);
+        let reconfirm = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":[key],"reconfirm":true});
+        assert_eq!(reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+    }
+
+    #[test]
+    fn reservation_intent_refuses_malformed_or_mistyped_input() {
+        for input in [
+            // A reserve must not name a reservation; a cancel must name one.
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"reservation_id":"r1"}"#,
+            r#"{"operation":"cancel","payload":{"venue_site_id":7,"date":"2026-12-02"}}"#,
+            // Slot order and clock shape.
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"10:30","end":"09:00"}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"9:00","end":"10:30"}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"24:00","end":"25:00"}}"#,
+            // Missing required identity and a bad ledger key.
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"start":"09:00","end":"10:30"}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":["short"]}"#,
+            // A read operation must never accept slot bounds.
+            r#"{"operation":"day","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00"}}"#,
+        ] {
+            let outcome = reservation(input, false);
+            assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");
+        }
+    }
+
 }

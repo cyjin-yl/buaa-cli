@@ -17,7 +17,7 @@ const ACCEPTANCE: &str = include_str!("../acceptance.json");
 const CREDITS: &str = include_str!("credits_catalog.json");
 const STATUS: &str = include_str!("../docs/STATUS.md");
 
-const DOCS: [(&str, &str); 31] = [
+const DOCS: [(&str, &str); 34] = [
     ("docs/ARCHIVE.md", include_str!("../docs/ARCHIVE.md")),
     (
         "docs/CAS-LOGIN-PROTOCOL.md",
@@ -112,6 +112,18 @@ const DOCS: [(&str, &str); 31] = [
     (
         "docs/features/timetable-pg.md",
         include_str!("../docs/features/timetable-pg.md"),
+    ),
+    (
+        "docs/features/venue.md",
+        include_str!("../docs/features/venue.md"),
+    ),
+    (
+        "docs/features/libbook.md",
+        include_str!("../docs/features/libbook.md"),
+    ),
+    (
+        "docs/features/spoc.md",
+        include_str!("../docs/features/spoc.md"),
     ),
     (
         "docs/design/graceful-degradation.md",
@@ -825,7 +837,7 @@ mod tests {
     #[test]
     fn the_index_covers_every_document_and_status_section() {
         let counts = kind_counts();
-        assert_eq!(counts.get("doc"), Some(&31));
+        assert_eq!(counts.get("doc"), Some(&34));
         assert!(counts.get("status_section").copied().unwrap_or(0) >= 140);
         assert!(counts.get("capability").copied().unwrap_or(0) >= 50);
         assert!(counts.get("credit_course").copied().unwrap_or(0) >= 100);
@@ -838,7 +850,7 @@ mod tests {
                 .any(|result| result["id"] == "docs/CAS-LOGIN-PROTOCOL.md")
         );
         let all = search(&json!({"query": "buaa", "kinds": ["doc"], "limit": 100}).to_string());
-        assert_eq!(all["total"], 31);
+        assert_eq!(all["total"], 34);
         let results = all["results"].as_array().unwrap();
         let paths: std::collections::BTreeSet<_> = results
             .iter()
@@ -863,6 +875,9 @@ mod tests {
             "docs/features/physics-select.md",
             "docs/features/announcements.md",
             "docs/features/timetable-pg.md",
+            "docs/features/venue.md",
+            "docs/features/libbook.md",
+            "docs/features/spoc.md",
         ] {
             assert!(paths.contains(page), "missing page {page}");
         }
