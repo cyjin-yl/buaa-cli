@@ -2746,6 +2746,200 @@ pub fn plan(input: &str) -> Result<Value, crate::net::Error> {
     Ok(plan_output(request.provider, &request.repository))
 }
 
+// ------------------------------------------------------------ lifecycle writes
+
+const MAX_LEDGER: usize = 1024;
+const MAX_IDENTITY: usize = 200;
+const MIN_HEAD_HEX: usize = 7;
+const MAX_HEAD_HEX: usize = 64;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LifecycleStep {
+    Claim,
+    PullRequest,
+    Review,
+    Merge,
+}
+impl LifecycleStep {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Claim => "issue_claim",
+            Self::PullRequest => "create_pull_request",
+            Self::Review => "submit_review_approval",
+            Self::Merge => "merge_pull_request",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claim => "claim",
+            Self::PullRequest => "pull_request",
+            Self::Review => "review",
+            Self::Merge => "merge",
+        }
+    }
+    /// The gate an operator must have satisfied before this step is admitted.
+    fn required_gate(self) -> &'static str {
+        match self {
+            Self::Claim => "live_triage_or_write_permission",
+            Self::PullRequest => "authorized_branch_and_push",
+            Self::Review => "independent_reviewer_exact_head",
+            Self::Merge => "maintainer_merge_gate",
+        }
+    }
+}
+
+/// One typed lifecycle intent. Every field is an assertion the caller makes;
+/// this module still performs no provider request, so each receipt reports
+/// exactly that instead of a forged outcome.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleRequest {
+    repository: String,
+    #[serde(default)]
+    provider: Provider,
+    step: LifecycleStep,
+    issue: u64,
+    #[serde(default)]
+    head: Option<String>,
+    #[serde(default)]
+    reviewer: Option<String>,
+    #[serde(default)]
+    previous_ledger: Vec<String>,
+    #[serde(default)]
+    reconfirm: bool,
+}
+
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_IDENTITY
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_head(value: &str) -> bool {
+    (MIN_HEAD_HEX..=MAX_HEAD_HEX).contains(&value.len())
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_ledger_key(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl LifecycleRequest {
+    fn validate(&self) -> Result<(), crate::net::Error> {
+        if !valid_repository(&self.repository)
+            || !provider_repository_admitted(self.provider, &self.repository)
+            || self.issue == 0
+            || self.previous_ledger.len() > MAX_LEDGER
+            || !self.previous_ledger.iter().all(|key| valid_ledger_key(key))
+        {
+            return Err(invalid_lifecycle_input());
+        }
+        match self.step {
+            LifecycleStep::Claim => {
+                if self.head.is_some() || self.reviewer.is_some() {
+                    return Err(invalid_lifecycle_input());
+                }
+            }
+            LifecycleStep::PullRequest => {
+                if self.head.as_deref().is_none_or(|head| !valid_head(head))
+                    || self.reviewer.is_some()
+                {
+                    return Err(invalid_lifecycle_input());
+                }
+            }
+            LifecycleStep::Review => {
+                if self.head.as_deref().is_none_or(|head| !valid_head(head))
+                    || self.reviewer.as_deref().is_none_or(|who| !valid_identity(who))
+                {
+                    return Err(invalid_lifecycle_input());
+                }
+            }
+            LifecycleStep::Merge => {
+                if self.head.as_deref().is_none_or(|head| !valid_head(head)) {
+                    return Err(invalid_lifecycle_input());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalid_lifecycle_input() -> crate::net::Error {
+    crate::net::Error::new(
+        "invalid_input",
+        "invalid contribution lifecycle stdin JSON: repository, step, positive issue and the fields that step requires; no credential is accepted",
+    )
+}
+
+fn lifecycle_key(request: &LifecycleRequest) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [
+        b"contribution-lifecycle-v1".as_slice(),
+        request.provider.as_str().as_bytes(),
+        request.repository.as_bytes(),
+        request.step.operation().as_bytes(),
+        request.issue.to_string().as_bytes(),
+        request.head.as_deref().unwrap_or("").as_bytes(),
+        request.reviewer.as_deref().unwrap_or("").as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Admit one typed lifecycle step into a caller-owned idempotency ledger.
+///
+/// No provider request is made. The receipt therefore reports the gate an
+/// operator must satisfy, the exact identity the step is bound to, and an
+/// explicit `remote_postcondition: "unknown"`, exactly like the enrol, drive
+/// and physics commit contracts.
+pub fn lifecycle(input: &str) -> Result<Value, crate::net::Error> {
+    if input.len() > MAX_INPUT {
+        return Err(invalid_lifecycle_input());
+    }
+    object_root(input).map_err(|_| invalid_lifecycle_input())?;
+    let request: LifecycleRequest =
+        serde_json::from_str(input).map_err(|_| invalid_lifecycle_input())?;
+    request.validate()?;
+    let key = lifecycle_key(&request);
+    let mut admitted = true;
+    if request.previous_ledger.iter().any(|entry| entry == &key) && !request.reconfirm {
+        admitted = false;
+    }
+    let mut ledger = request.previous_ledger.clone();
+    if !ledger.iter().any(|entry| entry == &key) {
+        ledger.push(key.clone());
+    }
+    Ok(json!({
+        "schema_version": 1,
+        "type": "contribution_lifecycle",
+        "result": "lifecycle_admitted",
+        "provider": request.provider.as_str(),
+        "repository": request.repository,
+        "step": request.step.name(),
+        "operation": request.step.operation(),
+        "issue": request.issue,
+        "head": request.head,
+        "reviewer": request.reviewer,
+        "idempotency_key": key,
+        "admitted": admitted,
+        "reconfirmed": request.reconfirm,
+        "ledger_entry_count": ledger.len(),
+        "lifecycle_ledger": ledger,
+        "required_gate": request.step.required_gate(),
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "performed_by": "external_authorized_workflow",
+        "evidence_basis": "caller_assertion_offline_ledger_admission_only",
+        "policy": policy_json(request.provider),
+    }))
+}
+
 pub fn schema() -> Value {
     json!({
         "input": {"type":"object", "additionalProperties":false, "required":["repository"],
@@ -2826,7 +3020,9 @@ pub fn schema() -> Value {
                                 "explanation":{"type":"string"}}}},
                     "policy":{"type":"object"}}}},
         "operations":{"scan":{"online_required":true,"writes_performed":false,"blocked_without_online_or_token":true},
-            "plan":{"online_required":false,"requests_performed":0,"writes_performed":false,"executed":false}},
+            "plan":{"online_required":false,"requests_performed":0,"writes_performed":false,"executed":false},
+            "lifecycle":{"online_required":false,"requests_performed":0,"writes_performed":false,"executed":false,
+                "description":"Admit one typed claim, pull-request, review or merge intent into a caller-owned idempotency ledger. No provider request is made; the receipt reports the gate an operator must satisfy and remote_postcondition unknown."}},
         "capability":{"implemented":["contribution_scan"],"plan_only":["contribution_plan"],
             "not_implemented":unsupported_operations()},
         "limits":{"response_bytes":MAX_BODY,"issue_pages":MAX_LIST_PAGES,"issue_items":MAX_LIST_ITEMS,
@@ -4551,6 +4747,78 @@ mod tests {
             request.provider_token().unwrap().unwrap().0.as_str(),
             "gt_secret"
         );
+    }
+
+    #[test]
+    fn lifecycle_admits_typed_steps_into_a_caller_owned_ledger() {
+        let claim = lifecycle(r#"{"repository":"octo/repo","step":"claim","issue":42}"#).unwrap();
+        assert_eq!(claim["result"], "lifecycle_admitted");
+        assert_eq!(claim["operation"], "issue_claim");
+        assert_eq!(claim["admitted"], true);
+        assert_eq!(claim["remote_request"], false);
+        assert_eq!(claim["network_requests_performed"], false);
+        assert_eq!(claim["write_operations_performed"], false);
+        assert_eq!(claim["remote_postcondition"], "unknown");
+        assert_eq!(claim["required_gate"], "live_triage_or_write_permission");
+        let key = claim["idempotency_key"].as_str().unwrap().to_owned();
+        assert_eq!(key.len(), 64);
+        assert!(!claim["lifecycle_ledger"].as_array().unwrap().is_empty());
+
+        // Replaying the same step is refused unless explicitly reconfirmed.
+        let replay = json!({
+            "repository":"octo/repo","step":"claim","issue":42,
+            "previous_ledger":[key.clone()]
+        });
+        assert_eq!(lifecycle(&replay.to_string()).unwrap()["admitted"], false);
+        let reconfirmed = json!({
+            "repository":"octo/repo","step":"claim","issue":42,
+            "previous_ledger":[key], "reconfirm":true
+        });
+        let out = lifecycle(&reconfirmed.to_string()).unwrap();
+        assert_eq!(out["admitted"], true);
+        assert_eq!(out["reconfirmed"], true);
+
+        // A review step binds the exact head and the independent reviewer.
+        let review = lifecycle(
+            r#"{"repository":"octo/repo","step":"review","issue":7,"head":"0123456789abcdef","reviewer":"outside-reviewer"}"#,
+        )
+        .unwrap();
+        assert_eq!(review["required_gate"], "independent_reviewer_exact_head");
+        assert_eq!(review["head"], "0123456789abcdef");
+        assert_eq!(review["reviewer"], "outside-reviewer");
+
+        // The same step at a different head is a different identity.
+        let other = lifecycle(
+            r#"{"repository":"octo/repo","step":"review","issue":7,"head":"fedcba9876543210","reviewer":"outside-reviewer"}"#,
+        )
+        .unwrap();
+        assert_ne!(other["idempotency_key"], review["idempotency_key"]);
+    }
+
+    #[test]
+    fn lifecycle_refuses_missing_or_mistyped_step_fields_and_credentials() {
+        for input in [
+            // A pull request needs a head; a claim must not carry one.
+            r#"{"repository":"octo/repo","step":"pull_request","issue":1}"#,
+            r#"{"repository":"octo/repo","step":"claim","issue":1,"head":"0123456789abcdef"}"#,
+            // A review needs both the head and the reviewer identity.
+            r#"{"repository":"octo/repo","step":"review","issue":1,"head":"0123456789abcdef"}"#,
+            // Zero issue numbers and short/non-hex heads are refused.
+            r#"{"repository":"octo/repo","step":"claim","issue":0}"#,
+            r#"{"repository":"octo/repo","step":"merge","issue":1,"head":"abc"}"#,
+            // Ledger entries must be 64-hex keys.
+            r#"{"repository":"octo/repo","step":"claim","issue":1,"previous_ledger":["short"]}"#,
+            // A foreign Gitea repository is not admitted.
+            r#"{"provider":"gitea","repository":"other/repo","step":"claim","issue":1}"#,
+            // No credential is accepted on the lifecycle surface.
+            r#"{"repository":"octo/repo","step":"claim","issue":1,"github_token":"gt"}"#,
+        ] {
+            assert_eq!(
+                lifecycle(input).unwrap_err().code,
+                "invalid_input",
+                "{input}"
+            );
+        }
     }
 
     #[test]

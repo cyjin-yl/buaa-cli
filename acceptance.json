@@ -3703,7 +3703,12 @@
           "controls": "A cross-provider credential is refused with invalid_input before any connection, and the scan never adopts, transmits or persists a credential.",
           "private_content": "Issue numbers, titles, bodies, authors and comment text are not published; only counts and machine-readable outcomes are recorded.",
           "receipt": "local://buaa-gitea-native-scan-20261102.json",
-          "remaining": "Discovery is a point-in-time read, not a claim, an approval or a merge. Live permission, readiness and a bound acceptance item remain required before any issue work. The claim, linked-PR, exact-head review and merge workflows are still unimplemented by this command."
+          "remaining": "Discovery is a point-in-time read, not a claim, an approval or a merge. Live permission, readiness and a bound acceptance item remain required before any issue work. The claim, linked-PR, exact-head review and merge steps exist only as caller-owned ledger admission (see lifecycle_ledger_2026_12_01); no forge write, approval or merge is produced by this command."
+        },
+        "lifecycle_ledger_2026_12_01": {
+          "command": "buaa contribution lifecycle",
+          "implemented": "Admits one typed claim, pull_request, review or merge intent into a caller-owned idempotency ledger. Each step fixes the fields it needs (a claim carries no head, a pull request and merge carry an exact head, a review also carries the independent reviewer identity), derives a 64-hex key from provider, repository, step, issue, head and reviewer, refuses a key already present unless explicitly reconfirmed, and reports the gate an operator must satisfy plus remote_request false, network_requests_performed false, write_operations_performed false and remote_postcondition unknown.",
+          "boundary": "This is ledger admission, not a forge write: no provider request, credential, branch, pull request, approval or merge is produced, and the per-step gate still needs live permission, an independent exact-head approval, satisfied checks and a maintainer decision. The credential-free surface refuses any credential field."
         },
         "gitea_primary_publication_2026_11_02": {
           "scope": "One non-force update of the owned ordered-stack leaf branch on the private Gitea primary. No force push, no other branch, no main write and no merge were performed.",
