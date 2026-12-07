@@ -674,6 +674,50 @@ fn spoc_script_rejects_unsafe_input_without_echoing_payload() {
 }
 
 #[test]
+fn spoc_preview_cli_reconstructs_the_frontend_wrapper_without_sending() {
+    let output = invoke(
+        &["spoc", "preview"],
+        br#"{"operation":"insert","sqlid":"sql-1","data":{"id":"abc"}}"#,
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["type"], "spoc_inco_request_preview");
+    assert_eq!(
+        receipt["request_preview"]["body"]["param"],
+        "fL51kt6VIqnXnqqEzcyKPVIEuDNNnLKc9GHd7wt8qbI="
+    );
+    assert_eq!(receipt["request_preview"]["sent"], false);
+    assert_eq!(receipt["network_requests_performed"], false);
+    assert_eq!(receipt["write_operations_performed"], false);
+
+    let refused = invoke(&["spoc", "preview", "--online"], b"{}");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+}
+
+#[test]
+fn libbook_reserve_cli_emits_the_frontend_aes_preview() {
+    let output = invoke(
+        &["libbook", "reserve"],
+        br#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["result"], "reservation_intent_admitted");
+    assert_eq!(
+        receipt["request_preview"]["url"],
+        "https://booking.lib.buaa.edu.cn/v4/space/confirm"
+    );
+    assert_eq!(
+        receipt["request_preview"]["encryption"]["cipher"],
+        "AES-128-CBC"
+    );
+    assert!(receipt["request_preview"]["body"]["aesjson"].is_string());
+    assert_eq!(receipt["request_preview"]["sent"], false);
+    assert_eq!(receipt["network_requests_performed"], false);
+}
+
+#[test]
 fn article_source_page_cannot_retarget_sources_or_echo_credentials() {
     for input in [
         br#"{"url":"https://news.buaa.edu.cn/info/1010/1.htm","source_page":2}"# as &[u8],

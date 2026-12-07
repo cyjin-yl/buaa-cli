@@ -11,12 +11,9 @@
 //! bodies, input names and values are never output, logged or published.
 //! Scripts are not executed. No authentication is attempted.
 //!
-//! `inventory` is an offline intent ledger only. No source establishes an
-//! authenticated SPOC course-inventory session, endpoint or payload, so the
-//! operation records a caller-asserted intent under an idempotency key and
-//! names the gate an operator still has to satisfy. It performs no request,
-//! lists no course and downloads nothing, whatever cache mode the caller
-//! passes.
+//! `inventory` is an offline intent ledger only. `preview` reconstructs the
+//! public app's generic inco request wrapper for a caller-supplied dynamic
+//! form operation, including its AES-CBC/ZeroPadding body, but never sends it.
 use crate::html::{ScriptKind, script_kind};
 use crate::net::{
     ArchiveClient, CacheMode, Error, Response, SPOC_ENTRY_URL, SPOC_ROOT_URL,
@@ -25,6 +22,7 @@ use crate::net::{
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 const MAX_HTML: usize = 2 * 1024 * 1024;
@@ -664,6 +662,120 @@ pub fn inventory(input: &str, online: bool) -> Result<Value, Error> {
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncoPreviewInput {
+    operation: String,
+    sqlid: String,
+    #[serde(default)]
+    data: serde_json::Map<String, Value>,
+}
+
+fn inco_operation_path(operation: &str) -> Option<&'static str> {
+    match operation {
+        "insert" => Some("/inco/ht/add"),
+        "update" => Some("/inco/ht/upd"),
+        "delete" => Some("/inco/ht/del"),
+        "queryOne" => Some("/inco/ht/queryOne"),
+        "queryList" => Some("/inco/ht/queryList"),
+        "queryByPage" => Some("/inco/ht/queryListByPage"),
+        _ => None,
+    }
+}
+
+/// CryptoJS AES-128-CBC with the public app's fixed key/IV and ZeroPadding.
+fn inco_aes_param(plain: &[u8]) -> Result<String, Error> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use openssl::symm::{Cipher, Crypter, Mode};
+
+    let mut padded = plain.to_vec();
+    // CryptoJS ZeroPadding always appends 1..16 zero bytes, including when
+    // the plaintext already ends on a block boundary.
+    padded.extend(std::iter::repeat_n(0, 16 - padded.len() % 16));
+    let mut crypter = Crypter::new(
+        Cipher::aes_128_cbc(),
+        Mode::Encrypt,
+        b"inco12345678ocni",
+        Some(b"ocni12345678inco"),
+    )
+    .map_err(|_| Error::new("crypto_error", "SPOC preview encryption failed"))?;
+    crypter.pad(false);
+    let mut output = vec![0; padded.len() + Cipher::aes_128_cbc().block_size()];
+    let count = crypter
+        .update(&padded, &mut output)
+        .map_err(|_| Error::new("crypto_error", "SPOC preview encryption failed"))?;
+    let final_count = crypter
+        .finalize(&mut output[count..])
+        .map_err(|_| Error::new("crypto_error", "SPOC preview encryption failed"))?;
+    output.truncate(count + final_count);
+    Ok(STANDARD.encode(output))
+}
+
+/// Reconstruct one public-frontend inco request without performing it.
+pub fn preview(input: &str) -> Result<Value, Error> {
+    if input.len() > MAX_INVENTORY_INPUT {
+        return Err(invalid_inventory());
+    }
+    let value: Value = serde_json::from_str(input).map_err(|_| invalid_inventory())?;
+    let request: IncoPreviewInput =
+        serde_json::from_value(value).map_err(|_| invalid_inventory())?;
+    let path = inco_operation_path(&request.operation).ok_or_else(|| {
+        Error::new(
+            "invalid_input",
+            "SPOC preview operation must be insert, update, delete, queryOne, queryList or queryByPage",
+        )
+    })?;
+    if request.sqlid.is_empty()
+        || request.sqlid.chars().count() > MAX_INVENTORY_IDENTITY
+        || request.sqlid.chars().any(char::is_control)
+    {
+        return Err(invalid_inventory());
+    }
+    let mut plain = format!(
+        "{{\"sqlid\":{}",
+        serde_json::to_string(&request.sqlid).unwrap()
+    );
+    for (key, value) in request.data {
+        plain.push(',');
+        plain.push_str(&serde_json::to_string(&key).unwrap());
+        plain.push(':');
+        plain.push_str(&serde_json::to_string(&value).unwrap());
+    }
+    plain.push('}');
+    let body = json!({"param": inco_aes_param(plain.as_bytes())?});
+    let bytes = serde_json::to_vec(&body).unwrap();
+    Ok(json!({
+        "schema_version": 1,
+        "type": "spoc_inco_request_preview",
+        "operation": request.operation,
+        "sqlid": request.sqlid,
+        "request_preview": {
+            "method": "POST",
+            "url": format!("https://spoc.buaa.edu.cn/spocnewht{path}"),
+            "headers": {
+                "Token": "Inco-<caller-supplied-token>",
+                "RoleCode": "<caller-supplied-role-code>",
+                "Content-Type": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            "body": body,
+            "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+            "encryption": {
+                "cipher": "AES-128-CBC",
+                "padding": "ZeroPadding",
+                "key": "inco12345678ocni",
+                "iv": "ocni12345678inco",
+            },
+            "sent": false,
+        },
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "evidence_basis": "public_frontend_request_wrapper_reconstruction",
+        "not_claimed": ["remote_success", "remote_postcondition", "authorized_session"],
+    }))
+}
+
 fn form_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
@@ -865,6 +977,38 @@ pub fn schema() -> Value {
                 }
             },
             "network":"None. Offline intent ledger; --online changes nothing and no session, endpoint or payload is established."
+        },
+        "preview": {
+            "input": {
+                "type":"object","additionalProperties":false,"required":["operation","sqlid"],
+                "description":"Reconstruct one public-frontend inco request. No credential is accepted and no request is sent.",
+                "properties":{
+                    "operation":{"enum":["insert","update","delete","queryOne","queryList","queryByPage"]},
+                    "sqlid":{"type":"string","minLength":1,"maxLength":MAX_INVENTORY_IDENTITY},
+                    "data":{"type":"object","additionalProperties":true,"default":{}}
+                }
+            },
+            "output": {
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object","additionalProperties":false,
+                "required":["schema_version","type","operation","sqlid","request_preview","remote_request","network_requests_performed","write_operations_performed","evidence_basis","not_claimed"],
+                "properties":{
+                    "schema_version":{"const":1},"type":{"const":"spoc_inco_request_preview"},
+                    "operation":{"enum":["insert","update","delete","queryOne","queryList","queryByPage"]},
+                    "sqlid":{"type":"string"},
+                    "request_preview":{"type":"object","additionalProperties":false,
+                        "required":["method","url","headers","body","body_sha256","encryption","sent"],
+                        "properties":{"method":{"const":"POST"},"url":{"type":"string"},
+                            "headers":{"type":"object"},"body":{"type":"object"},
+                            "body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                            "encryption":{"type":"object"},"sent":{"const":false}}},
+                    "remote_request":{"const":false},"network_requests_performed":{"const":false},
+                    "write_operations_performed":{"const":false},
+                    "evidence_basis":{"const":"public_frontend_request_wrapper_reconstruction"},
+                    "not_claimed":{"type":"array","items":{"type":"string"}}
+                }
+            },
+            "network":"None. The preview reproduces the app's AES-128-CBC/ZeroPadding param wrapper and headers; it never authenticates or transmits."
         }
     })
 }
@@ -874,6 +1018,43 @@ mod tests {
     use super::*;
     use crate::net::CacheStatus;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn inco_aes_param_matches_the_frontend_zero_padding_vector() {
+        assert_eq!(
+            inco_aes_param(br#"{"sqlid":"sql-1","id":"abc"}"#).unwrap(),
+            "fL51kt6VIqnXnqqEzcyKPVIEuDNNnLKc9GHd7wt8qbI="
+        );
+    }
+
+    #[test]
+    fn inco_preview_reconstructs_the_public_request_without_sending() {
+        let output =
+            preview(r#"{"operation":"insert","sqlid":"sql-1","data":{"id":"abc"}}"#).unwrap();
+        assert_eq!(output["type"], "spoc_inco_request_preview");
+        assert_eq!(
+            output["request_preview"]["url"],
+            "https://spoc.buaa.edu.cn/spocnewht/inco/ht/add"
+        );
+        assert_eq!(
+            output["request_preview"]["body"]["param"],
+            "fL51kt6VIqnXnqqEzcyKPVIEuDNNnLKc9GHd7wt8qbI="
+        );
+        assert_eq!(output["request_preview"]["sent"], false);
+        assert_eq!(output["network_requests_performed"], false);
+        assert_eq!(output["write_operations_performed"], false);
+    }
+
+    #[test]
+    fn inco_preview_rejects_unknown_operations_and_credentials() {
+        for input in [
+            r#"{"operation":"save","sqlid":"sql-1"}"#,
+            r#"{"operation":"insert","sqlid":"sql-1","token":"secret"}"#,
+            r#"{"operation":"insert","sqlid":""}"#,
+        ] {
+            assert!(preview(input).is_err(), "{input}");
+        }
+    }
     use std::collections::{BTreeMap, BTreeSet};
 
     fn response(status: u16, content_type: &str, body: &str) -> Response {

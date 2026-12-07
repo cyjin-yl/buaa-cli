@@ -1,16 +1,17 @@
 //! Library seat availability and the caller's bookings, read with an
-//! invocation-only token and never logging in or refreshing credentials. No
-//! source establishes a seat-reservation endpoint, so reserve/cancel is
-//! admitted as an offline intent into a caller-owned ledger and never
-//! transmitted.
+//! invocation-only token and never logging in or refreshing credentials.
+//! Reserve/cancel is admitted as an offline intent into a caller-owned ledger
+//! with a public-frontend-derived request preview and is never transmitted.
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{blocking::Client, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
-use std::{io::Read, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{io::Read, time::{Duration, SystemTime, UNIX_EPOCH}};
 use zeroize::{Zeroize, Zeroizing};
 
 const ORIGIN: &str = "https://booking.lib.buaa.edu.cn";
@@ -619,7 +620,7 @@ fn valid_ledger_key(value: &str) -> bool {
 fn invalid_intent() -> Error {
     Error::new(
         "invalid_input",
-        "invalid library reservation intent: operation reserve|cancel with area_id, day, start and end (plus seat_id and reservation_id for cancel); no credential is accepted",
+        "invalid library reservation intent: operation reserve|cancel with area_id, day, start, end and seat_id (plus reservation_id for cancel); no credential is accepted",
     )
 }
 
@@ -640,6 +641,78 @@ fn intent_key(input: &IntentInput<'_>, payload: &Payload) -> String {
         hasher.update(part);
     }
     format!("{:x}", hasher.finalize())
+}
+
+/// The browser's request wrapper: AES-128-CBC/PKCS7 with a date-derived key
+/// and the fixed frontend IV, emitted as CryptoJS-compatible base64.
+fn libbook_aes_json(plain: &[u8], day: &str) -> Result<String, Error> {
+    let key = format!("{day}{}", day.chars().rev().collect::<String>());
+    let ciphertext = openssl::symm::encrypt(
+        openssl::symm::Cipher::aes_128_cbc(),
+        key.as_bytes(),
+        Some(b"ZZWBKJ_ZHIHUAWEI"),
+        plain,
+    )
+    .map_err(|_| invalid())?;
+    Ok(STANDARD.encode(ciphertext))
+}
+
+fn reservation_request_preview(
+    request: &IntentInput<'_>,
+    payload: &Payload,
+) -> Result<Value, Error> {
+    let day = payload.day.as_deref().ok_or_else(invalid_intent)?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid_intent())?
+        .as_secs() as i64;
+    // The frontend formats the browser's local date. The deployed service and
+    // CLI both use Beijing time, so the preview key day is UTC+8.
+    let preview_day = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds + 8 * 3600, 0)
+        .ok_or_else(invalid_intent)?
+        .format("%Y%m%d")
+        .to_string();
+    let (path, body, encrypted): (&str, String, bool) = match request.operation {
+        Intent::Reserve => {
+            let seat = payload.seat_id.as_deref().ok_or_else(invalid_intent)?;
+            // Preserve the browser object's property order before encryption.
+            let plain = format!(
+                "{{\"seat_id\":{},\"day\":{},\"start_time\":{},\"end_time\":{}}}",
+                serde_json::to_string(seat).map_err(|_| invalid_intent())?,
+                serde_json::to_string(day).map_err(|_| invalid_intent())?,
+                serde_json::to_string(&payload.start).map_err(|_| invalid_intent())?,
+                serde_json::to_string(&payload.end).map_err(|_| invalid_intent())?,
+            );
+            ("/v4/space/confirm", plain, true)
+        }
+        Intent::Cancel => (
+            "/v4/space/cancel",
+            serde_json::to_string(&json!({"id": request.reservation_id.as_deref().ok_or_else(invalid_intent)?}))
+                .map_err(|_| invalid_intent())?,
+            false,
+        ),
+    };
+    let wire_body = if encrypted {
+        json!({"aesjson": libbook_aes_json(body.as_bytes(), &preview_day)?})
+    } else {
+        serde_json::from_str(&body).map_err(|_| invalid_intent())?
+    };
+    let bytes = serde_json::to_vec(&wire_body).map_err(|_| invalid_intent())?;
+    Ok(json!({
+        "method": "POST",
+        "url": format!("{ORIGIN}{path}"),
+        "headers": {
+            "authorization": "bearer<caller-supplied-token>",
+            "content-type": "application/json",
+            "x-requested-with": "XMLHttpRequest",
+        },
+        "body": wire_body,
+        "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+        "encryption": if encrypted {
+            json!({"cipher":"AES-128-CBC","padding":"PKCS7","key_day":preview_day,"iv":"ZZWBKJ_ZHIHUAWEI"})
+        } else { Value::Null },
+        "sent": false,
+    }))
 }
 
 /// Admit one typed library seat-reservation intent into a caller-owned ledger.
@@ -669,7 +742,9 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     }
     match request.operation {
         Intent::Reserve => {
-            if payload.seat_id.is_some() || request.reservation_id.is_some() {
+            if payload.seat_id.as_deref().is_none_or(|seat| !valid_identity(seat))
+                || request.reservation_id.is_some()
+            {
                 return Err(invalid_intent());
             }
         }
@@ -711,6 +786,7 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         "remote_postcondition": "unknown",
         "performed_by": "external_authorized_workflow",
         "evidence_basis": "caller_assertion_offline_ledger_admission_only",
+        "request_preview": reservation_request_preview(&request, &payload)?,
         "not_claimed": ["seat_reserved", "seat_held", "remote_confirmation"],
     }))
 }
@@ -756,16 +832,16 @@ pub fn schema() -> Value {
             "total":{"type":"integer","minimum":0},"response":{"type":"object"},"reason":{"type":"string"},
             "operation":{"enum":["libraries","areas","area","seats","bookings"]},"network_performed":{"type":"boolean"},
             "fallback_reason":{"type":"string"},"raw_evidence":{"type":"object"}},"additionalProperties":false},
-        "reservation":{"description":"Offline seat-reservation-intent ledger. No source establishes a booking write endpoint, body or postcondition, so nothing is transmitted.",
+        "reservation":{"description":"Offline seat-reservation-intent ledger plus a frontend-derived request preview. The public app posts /v4/space/confirm with an AES-CBC body and /v4/space/cancel with the reservation id; nothing is transmitted.",
             "input":{"type":"object","additionalProperties":false,"required":["operation","payload"],
                 "properties":{"operation":{"enum":["reserve","cancel"]},
-                    "payload":{"type":"object","additionalProperties":false,"required":["area_id","day","start","end"],"properties":{
+                    "payload":{"type":"object","additionalProperties":false,"required":["area_id","day","start","end","seat_id"],"properties":{
                         "area_id":{"type":"string"},"day":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},
                         "seat_id":{"type":["string","null"]}}},
                     "reservation_id":{"type":["string","null"]},
                     "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
                     "reconfirm":{"type":"boolean"}}},
-            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis"],
+            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","request_preview"],
                 "properties":{"type":{"const":"libbook_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
                     "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                     "admitted":{"type":"boolean"},"reconfirmed":{"type":"boolean"},
@@ -773,7 +849,11 @@ pub fn schema() -> Value {
                     "required_gate":{"const":"live_library_token_and_seat_availability_recheck"},
                     "remote_request":{"const":false},"network_requests_performed":{"const":false},
                     "write_operations_performed":{"const":false},"remote_postcondition":{"const":"unknown"},
-                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"}}},
+                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"},
+                    "request_preview":{"type":"object","required":["method","url","headers","body","body_sha256","encryption","sent"],
+                        "properties":{"method":{"const":"POST"},"url":{"type":"string"},"headers":{"type":"object"},
+                            "body":{"type":"object"},"body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                            "encryption":{"type":["object","null"]},"sent":{"const":false}}}}},
             "network":"None. Offline intent ledger; --online changes nothing."}})
 }
 
@@ -1060,9 +1140,18 @@ mod tests {
     }
 
     #[test]
+    fn libbook_aes_preview_matches_the_frontend_vector() {
+        let plain = br#"{"seat_id":"S-9","day":"2026-12-02","start_time":"09:00","end_time":"11:00"}"#;
+        assert_eq!(
+            libbook_aes_json(plain, "20261202").unwrap(),
+            "sbG/hxT48buLLg2JPVceG62KimhgvtHu3B2XWjeE/BalI41KpUIy18ixA8zwXVaappAlnFWKQGthG1WT7e35VaODksxllETxgQ+rVGah8K4="
+        );
+    }
+
+    #[test]
     fn reservation_intent_is_admitted_into_a_caller_owned_ledger() {
         let first = reservation(
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
             false,
         )
         .unwrap();
@@ -1072,11 +1161,16 @@ mod tests {
         assert_eq!(first["network_requests_performed"], false);
         assert_eq!(first["remote_postcondition"], "unknown");
         assert_eq!(first["required_gate"], "live_library_token_and_seat_availability_recheck");
+        assert_eq!(first["request_preview"]["method"], "POST");
+        assert_eq!(first["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/confirm");
+        assert_eq!(first["request_preview"]["sent"], false);
+        assert_eq!(first["request_preview"]["encryption"]["cipher"], "AES-128-CBC");
+        assert!(first["request_preview"]["body"]["aesjson"].is_string());
         let key = first["idempotency_key"].as_str().unwrap().to_owned();
         assert_eq!(key.len(), 64);
 
         let online = reservation(
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
             true,
         )
         .unwrap();
@@ -1092,23 +1186,22 @@ mod tests {
         assert_ne!(cancel["idempotency_key"], key);
         assert_eq!(cancel["admitted"], true);
 
-        let replay = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":[key.clone()]});
+        let replay = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":[key.clone()]});
         assert_eq!(reservation(&replay.to_string(), false).unwrap()["admitted"], false);
-        let reconfirm = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":[key],"reconfirm":true});
+        let reconfirm = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":[key],"reconfirm":true});
         assert_eq!(reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
     }
 
     #[test]
     fn reservation_intent_refuses_malformed_or_mistyped_input() {
         for input in [
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"reservation_id":"R"}"#,
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
-            r#"{"operation":"cancel","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}"#,
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-13-02","start":"09:00","end":"11:00"}}"#,
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"11:00","end":"09:00"}}"#,
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"},"previous_ledger":["zz"]}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"reservation_id":"R"}"#,
+            r#"{"operation":"cancel","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-13-02","start":"09:00","end":"11:00","seat_id":"S-9"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"11:00","end":"09:00","seat_id":"S-9"}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":["zz"]}"#,
             // No credential is accepted on the intent surface.
-            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","session":{"token":"t"}}}"#,
+            r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9","session":{"token":"t"}}}"#,
         ] {
             let outcome = reservation(input, false);
             assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");

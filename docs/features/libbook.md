@@ -1,4 +1,4 @@
-# Library seats: read contract and reservation intents
+# Library seats: read contract and reservation previews
 
 `buaa libbook` reads seat availability from `booking.lib.buaa.edu.cn` with an
 operator-supplied token. It is read-only toward the service.
@@ -18,22 +18,24 @@ fields, under the shared request governor, with no redirect, no retry and a
 pinned intermediate certificate. The caller's token is sent only as a
 sensitive `bearer` header and is never echoed.
 
-## Reservation intents
+## Reservation intents and request previews
 
-**No source establishes a seat-reservation endpoint, request body or
-postcondition.** The module header states it plainly ("never logs in,
-refreshes credentials, reserves a seat or cancels a booking"), and the POST
-verb on the read paths carries query fields only. So a booking is never
-transmitted. Instead:
+The public app's JavaScript establishes the write shapes: seat confirmation is
+`POST /v4/space/confirm` with an AES-128-CBC/PKCS7 `{aesjson}` body, and
+cancellation is `POST /v4/space/cancel` with `{id}`. The AES key is the
+Beijing date `YYYYMMDD` followed by its reverse; the IV is fixed by the app.
+The CLI reproduces that wrapper offline. It never transmits the result.
 
 ```sh
-printf '%s' '{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00"}}' \
+printf '%s' '{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}' \
   | buaa libbook reserve
 ```
 
 `buaa libbook reserve|cancel` validates a typed intent (area, day, slot bounds,
-plus `seat_id` and `reservation_id` for a cancel), derives a 64-hex
-idempotency key over those fields, and admits it into a caller-owned ledger.
+`seat_id` for both operations, and `reservation_id` for a cancel), derives a
+64-hex idempotency key over those fields, and admits it into a caller-owned
+ledger. The receipt also contains `request_preview` with the method, URL,
+header placeholders, encrypted or plain body, body SHA-256 and `sent: false`.
 The receipt reports `remote_request: false`, `write_operations_performed:
 false`, `remote_postcondition: "unknown"`,
 `required_gate: "live_library_token_and_seat_availability_recheck"` and a
@@ -41,5 +43,6 @@ false`, `remote_postcondition: "unknown"`,
 
 `--online` changes nothing on this path: the intent never opens a transport.
 A repeated key is refused unless `reconfirm: true`. Closing the loop needs a
-live token, a seat availability recheck at booking time and a reviewed write
-contract, none of which exists today.
+live token, a seat availability recheck at booking time and a reviewed sender.
+The request wrapper is reconstructed; remote acceptance and postconditions are
+not.

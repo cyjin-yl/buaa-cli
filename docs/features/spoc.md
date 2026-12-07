@@ -1,4 +1,4 @@
-# SPOC: public surface and course-inventory intents
+# SPOC: public surface, course-inventory intents and request previews
 
 `buaa spoc` inspects the public surface of `spoc.buaa.edu.cn`. It never
 authenticates, never executes JavaScript and never emits page bodies, field
@@ -41,6 +41,26 @@ An absent optional field and an explicit `null` produce the same key.
 `--online` is accepted and changes nothing; a repeated key is refused unless
 `reconfirm: true` is supplied.
 
-Closing the loop requires a governed, authorised observation of the real SPOC
-XHR traffic (or an explicit decision to statically inspect the retained
-bundle) before any session or endpoint contract can be written.
+## Dynamic-form request previews
+
+The retained public app bundle establishes SPOC's generic `incoRequest`
+wrapper. `buaa spoc preview` reconstructs it for a caller-supplied operation
+without authenticating or sending anything:
+
+```sh
+printf '%s' '{"operation":"insert","sqlid":"sql-1","data":{"id":"abc"}}' \
+  | buaa spoc preview
+```
+
+Supported operations are `insert`, `update`, `delete`, `queryOne`, `queryList`
+and `queryByPage`. The preview contains the fixed `/spocnewht/inco/ht/...`
+URL, `Token`/`RoleCode` header placeholders, and the frontend's
+AES-128-CBC/ZeroPadding `{param}` body with its SHA-256. `sent`,
+`remote_request`, `network_requests_performed` and
+`write_operations_performed` are all false.
+
+This is a request-shape reconstruction, not a session or business contract.
+The specific inventory `sqlid`, field meanings, authorization and remote
+postcondition remain unverified. A 2026-12-08 authorized browser observation
+reached the SSO CAPTCHA and stopped without a second attempt; no authenticated
+inventory XHR or write was captured.

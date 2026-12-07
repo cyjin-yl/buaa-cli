@@ -4019,3 +4019,37 @@ Offline: seven-host strict-TLS harness adds a `byxt` endpoint; the flow test
 asserts one credential POST, scoped-cookie host isolation and the `datas`
 projection. 54 smart lib tests, 14 smart-session CLI tests.
 
+## 2026-12-08: Camoufox frontend-contract wave (libbook and SPOC)
+
+Owner-authorized Camoufox observation recovered the public frontend request
+wrappers for library seats and SPOC dynamic forms. The browser made no campus
+write. A single SPOC SSO submission stopped at the CAPTCHA; no second attempt,
+CAPTCHA bypass, authenticated inventory XHR or authenticated write was made.
+The temporary credential file was deleted locally and on the observation host.
+
+- `buaa libbook reserve|cancel` now requires the selected `seat_id` and emits a
+  `request_preview`. Reserve reproduces `POST /v4/space/confirm` with the
+  frontend's AES-128-CBC/PKCS7 `{aesjson}` body, Beijing `YYYYMMDD` + reverse
+  key and fixed IV; cancel reproduces `POST /v4/space/cancel` with `{id}`.
+  An independent OpenSSL vector guards the ciphertext. The receipt remains
+  `sent: false`, `remote_request: false` and `remote_postcondition: unknown`.
+- `buaa spoc preview` reconstructs the public app's generic `incoRequest`
+  wrapper for `insert`, `update`, `delete`, `queryOne`, `queryList` and
+  `queryByPage`: fixed `/spocnewht/inco/ht/...` paths, `Token`/`RoleCode`
+  placeholders and AES-128-CBC/ZeroPadding `{param}` bodies. An independent
+  OpenSSL ZeroPadding vector guards the ciphertext. It accepts no credential
+  and opens no transport. The specific inventory `sqlid`, field meanings,
+  authorization and postcondition remain unverified.
+
+Verification after the final source edit: 28 libbook library tests passed;
+the preceding focused gate also passed 16 SPOC library tests and both new CLI
+end-to-end cases. The full locked offline release suite passed **1706 library
+tests plus all integration suites** (3 ignored). Actual release-binary checks
+confirmed `spoc preview` in help and schema, exact `capabilities ==
+acceptance.json`, and both preview commands reporting no network and
+`sent: false`. Strict clippy still exits 101 on 64 pre-existing diagnostics in
+unrelated modules; no diagnostic references `src/libbook.rs`, `src/spoc.rs`,
+`src/main.rs` or `tests/cli.rs`. Whole-workspace `cargo fmt --check` also
+remains red on 948 pre-existing formatting diffs; only newly added lines were
+adjusted, leaving unrelated files untouched.
+

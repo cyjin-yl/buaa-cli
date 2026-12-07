@@ -275,16 +275,21 @@
       "id": "spoc",
       "title": "SPOC materials/video/PPT/subtitles",
       "status": "partial-live-verified",
-      "acceptance": "Sanitized public-surface metadata for the SPOC origin, and typed course-inventory intents admitted into a caller-owned idempotency ledger; never fabricate attendance or course completion, and never claim an authorised inventory the sources do not establish.",
+      "acceptance": "Sanitized public-surface metadata for the SPOC origin, typed course-inventory intents admitted into a caller-owned idempotency ledger, and generic inco dynamic-form request previews reconstructed from the public app; never fabricate attendance or course completion, and never claim an authorised inventory the sources do not establish.",
       "sources": [
         "https://github.com/peter-erer/buaa-spoc-helper",
         "https://github.com/aleafofwutong/BBUAA",
         "https://github.com/Tukist/buaa-audio-sync",
         "https://github.com/Micraow/BUAA-SPOC-AutoNotPlay"
       ],
-      "blocker": "Governed public entry and source-bound JavaScript observation are verified, including one private immutable app bundle and offline metadata reuse. This is public contract evidence, not an authenticated service. A verified current course/session/material read contract, accessible authorized course inventory and private credential delivery are still required. No course/media endpoint or download permission is inferred from script bytes or historical catalog links.",
+      "blocker": "Governed public entry and source-bound JavaScript observation are verified, including one private immutable app bundle and offline metadata reuse. The retained app establishes the generic incoRequest AES-128-CBC/ZeroPadding wrapper and operation paths, now reproduced by spoc preview without transmission. This is public contract evidence, not an authenticated service. A verified current course/session/material read contract, the specific inventory sqlid and field meanings, accessible authorized course inventory and private credential delivery are still required. The 2026-12-08 authorized browser observation stopped at the SSO CAPTCHA after one submission and made no second attempt; no authenticated inventory XHR or write was captured.",
       "blocker_issue": "https://github.com/cyjin-yl/buaa-cli/issues/42",
       "evidence": {
+        "inco_preview_2026_12_08": {
+          "command": "buaa spoc preview",
+          "implemented": "Reconstructs the public app's generic incoRequest wrapper for insert, update, delete, queryOne, queryList and queryByPage. The receipt contains the fixed /spocnewht/inco/ht/... URL, Token and RoleCode placeholders, AES-128-CBC/ZeroPadding {param} body, body SHA-256 and sent false. An independent OpenSSL ZeroPadding vector guards the ciphertext.",
+          "boundary": "No credential is accepted and no transport is opened. The specific inventory sqlid, field meanings, authorization and remote postcondition remain unverified; the authorized browser observation stopped at the SSO CAPTCHA after one submission and captured no authenticated inventory XHR or write."
+        },
         "inventory_intent_2026_12_02": {
           "command": "buaa spoc inventory",
           "implemented": "Validates a typed course-inventory intent (course_id, optional sub_id, optional term code), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. Absent and explicit-null optional fields hash identically; the public surface and script operations are unchanged.",
@@ -757,12 +762,12 @@
       "title": "Library seat availability and bookings",
       "status": "partial-live-verified",
       "summary": "Library seat browse/bookings (booking.lib)",
-      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed seat reserve/cancel intents into a caller-owned idempotency ledger that is never transmitted.",
+      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed seat reserve/cancel intents into a caller-owned idempotency ledger with frontend-derived AES request previews that are never transmitted.",
       "evidence": {
         "reservation_intent_2026_12_02": {
           "command": "buaa libbook reserve|cancel",
-          "implemented": "Validates a typed seat-reservation intent (area_id, day, HH:MM slot bounds, plus seat_id and reservation_id for a cancel), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. The five read operations are untouched.",
-          "boundary": "No source establishes a seat-reservation endpoint, request body or postcondition; the existing POST verb carries query fields for reads only. Nothing is transmitted, and the receipt reports remote_request false, write_operations_performed false, remote_postcondition unknown and required_gate live_library_token_and_seat_availability_recheck."
+          "implemented": "Validates a typed seat-reservation intent (area_id, day, HH:MM slot bounds, seat_id for both operations, and reservation_id for cancel), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. The receipt includes a frontend-derived request_preview with method, URL, header placeholders, body, body SHA-256 and sent false. The five read operations are untouched.",
+          "boundary": "The public app establishes POST /v4/space/confirm with an AES-128-CBC/PKCS7 {aesjson} body and POST /v4/space/cancel with {id}. The CLI reproduces the date-derived key and fixed IV offline; an independent OpenSSL vector guards the ciphertext. Nothing is transmitted, and the receipt reports remote_request false, write_operations_performed false, remote_postcondition unknown and required_gate live_library_token_and_seat_availability_recheck."
         },
         "live_protocol_2026_11_20": "The operator account completed the external login and token exchange. The native CLI returned library availability and an empty personal booking list. Offline coverage includes all five read operations."
       }
