@@ -4082,3 +4082,13 @@ from the retained bundles.
 One defect was caught by the fixed vector: building the object through
 `serde_json::Map` sorted the keys and produced a different ciphertext than the
 browser. The preview now assembles the object in the browser's property order.
+
+## 2026-12-08: full libbook frontend endpoint allowlist
+
+All 249 JS chunks referenced by the public app were retrieved with GET and
+retained privately; their receipt records the exact bytes. Across those
+chunks, 52 unique wrapped endpoints were recovered and compiled into the
+`libbook.preview` allowlist. `operation:"endpoint"` accepts ordered field
+pairs, preserves the browser's property order, and chooses AES or plain JSON
+from the recovered wrapper. No request is sent. The 30 libbook library cases
+include the full-allowlist regression.

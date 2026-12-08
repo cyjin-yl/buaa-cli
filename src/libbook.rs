@@ -749,6 +749,61 @@ fn reservation_request_preview(
     }))
 }
 
+
+const ENDPOINTS: &[(&str, &str, &str, bool)] = &[
+    ("v4_index_notice", "/v4/index/notice", "POST", false),
+    ("v4_index_bookingRules", "/v4/index/bookingRules", "POST", false),
+    ("v4_index_noticeDetail", "/v4/index/noticeDetail", "POST", false),
+    ("v4_member_language", "/v4/member/language", "POST", false),
+    ("v4_login_verify", "/v4/login/verify", "POST", false),
+    ("v4_login_login", "/v4/login/login", "POST", true),
+    ("v4_member_unwx", "/v4/member/unwx", "POST", false),
+    ("v4_index_category", "/v4/index/category", "POST", false),
+    ("v4_index_subscribe", "/v4/index/subscribe", "POST", false),
+    ("v4_space_cancel", "/v4/space/cancel", "POST", false),
+    ("v4_space_studyCancel", "/v4/space/studyCancel", "POST", false),
+    ("v4_space_signin", "/v4/space/signin", "POST", true),
+    ("v4_space_studySign", "/v4/space/studySign", "POST", true),
+    ("v4_space_leave", "/v4/space/leave", "POST", true),
+    ("v4_space_checkout", "/v4/space/checkout", "POST", true),
+    ("v4_seminar_leave", "/v4/seminar/leave", "POST", false),
+    ("v4_seminar_cancel", "/v4/seminar/cancel", "POST", false),
+    ("apiLocker_lock_cancelBook", "/apiLocker/lock/cancelBook", "POST", false),
+    ("v4_Space_studyOpenTime", "/v4/Space/studyOpenTime", "POST", false),
+    ("v4_Space_studyOpenCheck", "/v4/Space/studyOpenCheck", "POST", false),
+    ("v4_Space_studyOpenOrder", "/v4/Space/studyOpenOrder", "POST", true),
+    ("v4_activity_qr_scan", "/v4/activity/qr_scan", "POST", false),
+    ("v4_activity_partake", "/v4/activity/partake", "POST", false),
+    ("reserve_index_scanLockerQRCode", "/reserve/index/scanLockerQRCode", "POST", true),
+    ("apiLocker_Lock_midwayPickUp", "/apiLocker/Lock/midwayPickUp", "POST", false),
+    ("apiLocker_Lock_closeBook", "/apiLocker/Lock/closeBook", "POST", false),
+    ("reserve_lostlocker_extract", "/reserve/lostlocker/extract", "POST", false),
+    ("v4_seminar_signin", "/v4/seminar/signin", "POST", false),
+    ("v4_member_sendverify", "/v4/member/sendverify", "POST", true),
+    ("v4_space_pcTopFor", "/v4/space/pcTopFor", "POST", false),
+    ("v4_space_detail", "/v4/space/detail", "POST", false),
+    ("v4_space_pick", "/v4/space/pick", "POST", false),
+    ("v4_space_index", "/v4/space/index", "POST", false),
+    ("v4_Space_label", "/v4/Space/label", "POST", false),
+    ("v4_Space_map", "/v4/Space/map", "POST", false),
+    ("v4_Space_seat", "/v4/Space/seat", "POST", false),
+    ("v4_space_rule", "/v4/space/rule", "POST", false),
+    ("v4_space_confirm", "/v4/space/confirm", "POST", true),
+    ("v4_member_checkStudyOpenTime", "/v4/member/checkStudyOpenTime", "POST", false),
+    ("v4_space_studyConfirm", "/v4/space/studyConfirm", "POST", true),
+    ("v4_member_collectseat", "/v4/member/collectseat", "POST", false),
+    ("v4_member_uncollectseat", "/v4/member/uncollectseat", "POST", false),
+    ("reserve_smartDevice_setLightStatus", "/reserve/smartDevice/setLightStatus", "POST", false),
+    ("reserve_smartDevice_setLightBrightness", "/reserve/smartDevice/setLightBrightness", "POST", false),
+    ("reserve_smartDevice_setRelayStatus", "/reserve/smartDevice/setRelayStatus", "POST", false),
+    ("v4_space_qr_scan", "/v4/space/qr_scan", "POST", true),
+    ("v4_space_qr_change", "/v4/space/qr_change", "POST", true),
+    ("v4_space_qr_touch", "/v4/space/qr_touch", "POST", true),
+    ("v4_member_studyTree", "/v4/member/studyTree", "POST", false),
+    ("v4_member_checkStudyOpenTime", "/v4/member/checkStudyOpenTime", "POST", false),
+    ("v4_space_qr_wait", "/v4/space/qr_wait", "POST", true),
+    ("v4_space_unwait", "/v4/space/unwait", "POST", false),
+];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionPoints {
@@ -769,6 +824,34 @@ struct ActionPreviewInput {
     space_id: Option<String>,
     #[serde(default)]
     points: Option<ActionPoints>,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    fields: Option<Vec<(String, Value)>>,
+}
+
+fn endpoint_by_name(name: &str) -> Option<(&'static str, &'static str, bool)> {
+    ENDPOINTS
+        .iter()
+        .find(|(id, _, _, _)| *id == name)
+        .map(|(_, path, method, encrypted)| (*path, *method, *encrypted))
+}
+
+/// Serialize field pairs in caller order, matching the browser object's
+/// insertion order. `serde_json::Map` would sort the keys and change the AES
+/// ciphertext.
+fn ordered_object(fields: &[(String, Value)]) -> Result<String, Error> {
+    let mut object = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            object.push(',');
+        }
+        object.push_str(&serde_json::to_string(key).map_err(|_| invalid_intent())?);
+        object.push(':');
+        object.push_str(&serde_json::to_string(value).map_err(|_| invalid_intent())?);
+    }
+    object.push('}');
+    Ok(object)
 }
 
 fn beijing_key_day() -> Result<String, Error> {
@@ -828,6 +911,71 @@ fn action_plaintext(input: &ActionPreviewInput) -> Result<String, Error> {
 pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
     let _ = online;
     let request: ActionPreviewInput = parse_object(input).map_err(|_| invalid_intent())?;
+    if let Some(endpoint_name) = &request.endpoint {
+        if request.operation != "endpoint" {
+            return Err(invalid_intent());
+        }
+        let (path, method, encrypted) =
+            endpoint_by_name(endpoint_name).ok_or_else(|| {
+                Error::new(
+                    "unsupported",
+                    "the selected endpoint is not in the recovered public-app allowlist",
+                )
+            })?;
+        let fields = request.fields.as_ref().ok_or_else(invalid_intent)?;
+        if fields.is_empty() || fields.len() > 32 {
+            return Err(invalid_intent());
+        }
+        for (key, value) in fields {
+            if key.is_empty()
+                || key.chars().count() > MAX_IDENTITY
+                || key.chars().any(char::is_control)
+                || !matches!(value, Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_))
+            {
+                return Err(invalid_intent());
+            }
+            if let Value::String(text) = value {
+                if text.chars().count() > 2000 || text.chars().any(char::is_control) {
+                    return Err(invalid_intent());
+                }
+            }
+        }
+        let plain = ordered_object(fields)?;
+        let preview_day = beijing_key_day()?;
+        let wire_body = if encrypted {
+            json!({"aesjson": libbook_aes_json(plain.as_bytes(), &preview_day)?})
+        } else {
+            serde_json::from_str(&plain).map_err(|_| invalid_intent())?
+        };
+        let bytes = serde_json::to_vec(&wire_body).map_err(|_| invalid_intent())?;
+        return Ok(json!({
+            "schema_version": 1,
+            "type": "libbook_action_request_preview",
+            "operation": "endpoint",
+            "endpoint": endpoint_name,
+            "request_preview": {
+                "method": method,
+                "url": format!("{ORIGIN}{path}"),
+                "headers": {
+                    "authorization": "bearer<caller-supplied-token>",
+                    "content-type": "application/json",
+                    "x-requested-with": "XMLHttpRequest",
+                },
+                "body": wire_body,
+                "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+                "encryption": if encrypted {
+                    json!({"cipher":"AES-128-CBC","padding":"PKCS7","key_day":preview_day,"iv":"ZZWBKJ_ZHIHUAWEI"})
+                } else { Value::Null },
+                "sent": false,
+            },
+            "remote_request": false,
+            "network_requests_performed": false,
+            "write_operations_performed": false,
+            "remote_postcondition": "unknown",
+            "evidence_basis": "public_frontend_call_site_reconstruction",
+            "not_claimed": ["remote_success", "remote_postcondition", "authorized_session"],
+        }));
+    }
     let (path, plain, encrypted) = match request.operation.as_str() {
         "signin" | "leave" | "checkout" => {
             if request.space_id.is_some() {
@@ -1056,7 +1204,9 @@ pub fn schema() -> Value {
                             "body":{"type":"object"},"body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                             "encryption":{"type":["object","null"]},"sent":{"const":false}}}}},
             "network":"None. Offline intent ledger; --online changes nothing."},
-        "preview":{"description":"Offline previews for recovered seat actions. signin, leave and checkout encrypt {query,id,points?}; collect and uncollect post {space_id}. Nothing is transmitted.",
+        "preview":{"description":"Offline previews for recovered frontend endpoints. Named seat actions (signin, leave, checkout, collect, uncollect) keep their exact bodies; operation=endpoint with endpoint and ordered fields covers the full recovered allowlist. Nothing is transmitted.",
+            "operations":["signin","leave","checkout","collect","uncollect","endpoint"],
+            "endpoints":ENDPOINTS.iter().map(|(name,path,method,encrypted)| json!({"name":name,"path":path,"method":method,"encrypted":encrypted})).collect::<Vec<_>>(),
             "network":"None."}})
 }
 
@@ -1401,6 +1551,40 @@ mod tests {
         );
         assert!(preview(r#"{"operation":"studySign","id":"B1"}"#, false).is_err());
         assert!(preview(r#"{"operation":"collect","id":"B1"}"#, false).is_err());
+    }
+
+    #[test]
+    fn full_endpoint_preview_covers_the_recovered_allowlist() {
+        assert_eq!(ENDPOINTS.len(), 52);
+        let scanned = preview(
+            r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[["str","B1"]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            scanned["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/qr_scan"
+        );
+        assert_eq!(scanned["request_preview"]["encryption"]["cipher"], "AES-128-CBC");
+        assert_eq!(scanned["request_preview"]["sent"], false);
+        let plain = preview(
+            r#"{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["seat_id","S-9"],["wait_id","W-1"]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(plain["request_preview"]["body"]["seat_id"], "S-9");
+        assert_eq!(plain["request_preview"]["body"]["wait_id"], "W-1");
+        assert!(plain["request_preview"]["encryption"].is_null());
+        assert!(preview(
+            r#"{"operation":"endpoint","endpoint":"v4_member_unknown","fields":[["id","1"]]}"#,
+            false,
+        )
+        .is_err());
+        assert!(preview(
+            r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[]}"#,
+            false,
+        )
+        .is_err());
     }
 
     #[test]
