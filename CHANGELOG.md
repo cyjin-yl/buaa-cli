@@ -25,6 +25,27 @@
 
 # Changelog
 
+## 1.2.0 — 2026-12-09
+
+- venue, libbook and SPOC: complete offline endpoint allowlists with
+  frontend-derived request previews — 34 signed venue endpoints, 52 library
+  endpoints and 371 SPOC request configurations. GET query, POST form, JSON
+  and AES wrappers are reconstructed without transmitting a request.
+- libbook: slot and study-seat reservation previews, plus sign-in, leave,
+  checkout, collect and uncollect previews from their recovered call sites.
+- venue: method-aware `emitAjax` signing, including `nocache` GET queries,
+  dynamic paths and secret-field refusal.
+- SPOC: direct JSON and `selfRequest` form previews alongside the inco
+  AES/ZeroPadding wrapper; the full endpoint table is published in `schema`.
+- capabilities: offline flows for lesson export, native classroom slides,
+  coursegrading, os-lab, enrol, evaluation, physics, announcements,
+  timetable and contribution lifecycle; pinned WE Learn revisions and
+  deduplicated help output.
+- reads: bounded marks, smart exams, yjsxk, judge, finance and agenda slices,
+  plus one offline search index over capabilities, documentation and catalogs.
+- release gates: workspace formatting and `clippy --all-targets -- -D warnings`
+  are clean.
+
 ## Unreleased
 
 - recordings: export an authorized lesson replay with a private original copy,
