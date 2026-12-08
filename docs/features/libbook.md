@@ -20,11 +20,14 @@ sensitive `bearer` header and is never echoed.
 
 ## Reservation intents and request previews
 
-The public app's JavaScript establishes the write shapes: seat confirmation is
-`POST /v4/space/confirm` with an AES-128-CBC/PKCS7 `{aesjson}` body, and
-cancellation is `POST /v4/space/cancel` with `{id}`. The AES key is the
-Beijing date `YYYYMMDD` followed by its reverse; the IV is fixed by the app.
-The CLI reproduces that wrapper offline. It never transmits the result.
+The public app's JavaScript establishes the write shapes. A slot confirmation
+is `POST /v4/space/confirm` and a study-seat confirmation is
+`POST /v4/space/studyConfirm`; both use AES-128-CBC/PKCS7 `{aesjson}`.
+Cancellation is `POST /v4/space/cancel` or `/v4/space/studyCancel` with `{id}`.
+The slot object keeps the browser's property order, including the empty
+`segment`. The AES key is the Beijing date `YYYYMMDD` followed by its reverse;
+the IV is fixed by the app. The CLI reproduces that wrapper offline and never
+transmits it.
 
 ```sh
 printf '%s' '{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"}}' \

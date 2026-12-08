@@ -4053,3 +4053,19 @@ unrelated modules; no diagnostic references `src/libbook.rs`, `src/spoc.rs`,
 remains red on 948 pre-existing formatting diffs; only newly added lines were
 adjusted, leaving unrelated files untouched.
 
+## 2026-12-08: venue signed previews and library study seats
+
+The retained venue bundle's `emitAjax` signs writes with the same app key and
+MD5 canonical string already used for reads. POST bodies are
+`application/x-www-form-urlencoded`; empty `token` is sent but not signed, and
+POST does not add `nocache`. `buaa venue reserve|cancel` now emits that
+preview for `/api/reservation/order/submit` and
+`/api/orders/cancel/batch_space`. `buaa venue preview` covers the other
+recovered write paths (`pay`, `pay cancel`, `print`), refuses secret fields,
+and sends nothing.
+
+Library slot confirmation now encrypts the browser object in its real
+property order, including the empty `segment`. `kind: "study"` previews
+`/v4/space/studyConfirm` (AES) and `/v4/space/studyCancel` (`{id}`). No
+request is made.
+

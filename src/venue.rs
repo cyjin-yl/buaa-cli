@@ -1,8 +1,7 @@
 //! Seminar-room availability and personal reservations. Reads are signed
 //! HTTPS GETs with a caller-supplied token and no login, persistence or
-//! refresh. No source establishes a reservation endpoint, so a reserve/cancel
-//! is admitted as an offline intent into a caller-owned ledger and never
-//! transmitted.
+//! refresh. Reserve/cancel and the other recovered write paths emit the
+//! public app's signed form preview and are never transmitted.
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
@@ -137,6 +136,10 @@ struct RunPayload {
     /// `validate()` refuses them there; the intent path validates them itself.
     start: Option<String>,
     end: Option<String>,
+    /// Frontend slot identity. Reads never declare these.
+    space_id: Option<String>,
+    time_id: Option<String>,
+    week_start_date: Option<String>,
 }
 impl RunPayload {
     fn validate(&self) -> Result<(), Error> {
@@ -145,6 +148,9 @@ impl RunPayload {
             || self.end.as_deref().is_some_and(|time| !valid_clock(time))
             || matches!((&self.start, &self.end), (Some(start), Some(end)) if start >= end)
             || self.venue_site_id == Some(0)
+            || self.space_id.as_deref().is_some_and(|id| !valid_identity(id))
+            || self.time_id.as_deref().is_some_and(|id| !valid_identity(id))
+            || self.week_start_date.as_deref().is_some_and(|date| !valid_date(date))
             || self.date.as_ref().is_some_and(|date| {
                 date.len() != 10
                     || !date.bytes().enumerate().all(|(i, byte)| {
@@ -167,7 +173,12 @@ impl RunPayload {
     }
 
     fn parameters(&self, operation: Operation) -> Result<BTreeMap<String, Value>, Error> {
-        if self.start.is_some() || self.end.is_some() {
+        if self.start.is_some()
+            || self.end.is_some()
+            || self.space_id.is_some()
+            || self.time_id.is_some()
+            || self.week_start_date.is_some()
+        {
             // Slot bounds belong to a reservation intent, never to a read.
             return Err(invalid());
         }
@@ -561,6 +572,9 @@ struct IntentInput {
     previous_ledger: Vec<String>,
     #[serde(default)]
     reconfirm: bool,
+    /// Milliseconds used only to reproduce emitAjax's timestamp. Absent means now.
+    #[serde(default)]
+    preview_timestamp: Option<String>,
 }
 
 /// `HH:MM` in 24-hour form, the shape the day read reports its slots in.
@@ -572,6 +586,18 @@ fn valid_clock(value: &str) -> bool {
         && bytes[3..].iter().all(u8::is_ascii_digit)
         && value[..2].parse::<u8>().is_ok_and(|hour| hour < 24)
         && value[3..].parse::<u8>().is_ok_and(|minute| minute < 60)
+}
+
+fn valid_date(value: &str) -> bool {
+    value.len() == 10
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+        && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
 fn valid_identity(value: &str) -> bool {
@@ -590,7 +616,7 @@ fn valid_ledger_key(value: &str) -> bool {
 fn invalid_intent() -> Error {
     Error::new(
         "invalid_input",
-        "invalid venue reservation intent: operation reserve|cancel with venue_site_id, date, start and end (plus reservation_id for cancel); no credential is accepted",
+        "invalid venue reservation intent: operation reserve|cancel with venue_site_id, date, start, end, space_id and time_id (plus reservation_id for cancel); no credential is accepted",
     )
 }
 
@@ -604,12 +630,121 @@ fn intent_key(input: &IntentInput, start: &str, end: &str) -> String {
         input.payload.date.as_deref().unwrap_or("").as_bytes(),
         start.as_bytes(),
         end.as_bytes(),
+        input.payload.space_id.as_deref().unwrap_or("").as_bytes(),
+        input.payload.time_id.as_deref().unwrap_or("").as_bytes(),
         input.reservation_id.as_deref().unwrap_or("").as_bytes(),
     ] {
         hasher.update((part.len() as u64).to_be_bytes());
         hasher.update(part);
     }
     format!("{:x}", hasher.finalize())
+}
+
+fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn preview_timestamp(requested: Option<&str>) -> Result<String, Error> {
+    match requested {
+        None => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis().to_string())
+            .map_err(|_| invalid_intent()),
+        Some(value)
+            if (1..=16).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            Ok(value.to_string())
+        }
+        Some(_) => Err(invalid_intent()),
+    }
+}
+
+/// `emitAjax` signs sorted primitive fields and posts them as
+/// `application/x-www-form-urlencoded`. Empty strings stay in the body but are
+/// omitted from the signature, matching the public app.
+fn signed_form_preview(path: &str, fields: &[(&str, String)], timestamp: &str) -> Value {
+    use sha2::{Digest, Sha256};
+    let mut parameters = BTreeMap::new();
+    let mut body = String::new();
+    for (key, value) in fields {
+        if !body.is_empty() {
+            body.push('&');
+        }
+        body.push_str(key);
+        body.push('=');
+        body.push_str(&encode_uri_component(value));
+        if !value.is_empty() {
+            parameters.insert((*key).to_string(), Value::String(value.clone()));
+        }
+    }
+    let signature = sign(path, &parameters, timestamp);
+    json!({
+        "method": "POST",
+        "url": format!("{ORIGIN}{SERVER}{path}"),
+        "headers": {
+            "app-key": APP_KEY,
+            "timestamp": timestamp,
+            "sign": signature,
+            "cgAuthorization": "<caller-supplied-token>",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json, text/plain, */*",
+        },
+        "body": body,
+        "body_sha256": format!("{:x}", Sha256::digest(body.as_bytes())),
+        "sent": false,
+    })
+}
+
+fn reservation_request_preview(request: &IntentInput, timestamp: &str) -> Result<Value, Error> {
+    let fields = match request.operation {
+        Intent::Reserve => {
+            let space = request.payload.space_id.as_deref().ok_or_else(invalid_intent)?;
+            let time = request.payload.time_id.as_deref().ok_or_else(invalid_intent)?;
+            let order = format!(
+                "[{{\"spaceId\":{},\"timeId\":{},\"venueSpaceGroupId\":null}}]",
+                serde_json::to_string(space).map_err(|_| invalid_intent())?,
+                serde_json::to_string(time).map_err(|_| invalid_intent())?,
+            );
+            let mut fields = vec![
+                ("venueSiteId", request.payload.venue_site_id.unwrap_or(0).to_string()),
+                ("reservationDate", request.payload.date.clone().unwrap_or_default()),
+                ("reservationOrderJson", order),
+            ];
+            if let Some(week) = request.payload.week_start_date.clone() {
+                fields.push(("weekStartDate", week));
+            }
+            // The form always sends the order token. An empty token is not signed.
+            fields.push(("token", String::new()));
+            fields
+        }
+        Intent::Cancel => vec![(
+            "orderDetailIds",
+            request.reservation_id.clone().unwrap_or_default(),
+        )],
+    };
+    let path = match request.operation {
+        Intent::Reserve => "/api/reservation/order/submit",
+        Intent::Cancel => "/api/orders/cancel/batch_space",
+    };
+    Ok(signed_form_preview(path, &fields, timestamp))
 }
 
 /// Admit one typed seminar-room reservation intent into a caller-owned ledger.
@@ -636,13 +771,21 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     }
     match request.operation {
         Intent::Reserve => {
-            if request.reservation_id.is_some() {
+            if request.reservation_id.is_some()
+                || request.payload.space_id.as_deref().is_none_or(|id| !valid_identity(id))
+                || request.payload.time_id.as_deref().is_none_or(|id| !valid_identity(id))
+            {
                 return Err(invalid_intent());
             }
         }
         Intent::Cancel => {
             let id = request.reservation_id.as_deref().ok_or_else(invalid_intent)?;
-            if !valid_identity(id) || request.payload.start.is_some() || request.payload.end.is_some() {
+            if !valid_identity(id)
+                || request.payload.start.is_some()
+                || request.payload.end.is_some()
+                || request.payload.space_id.is_some()
+                || request.payload.time_id.is_some()
+            {
                 return Err(invalid_intent());
             }
         }
@@ -654,6 +797,8 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     }
     let _ = online;
     let key = intent_key(&request, start, end);
+    let timestamp = preview_timestamp(request.preview_timestamp.as_deref())?;
+    let request_preview = reservation_request_preview(&request, &timestamp)?;
     let duplicate = request.previous_ledger.iter().any(|entry| entry == &key);
     let mut ledger = request.previous_ledger.clone();
     if !duplicate {
@@ -680,7 +825,82 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         "remote_postcondition": "unknown",
         "performed_by": "external_authorized_workflow",
         "evidence_basis": "caller_assertion_offline_ledger_admission_only",
+        "request_preview": request_preview,
         "not_claimed": ["reservation_created", "slot_held", "payment", "remote_confirmation"],
+    }))
+}
+
+const RECOVERED_WRITE_PATHS: &[&str] = &[
+    "/api/reservation/order/submit",
+    "/api/orders/cancel/batch_space",
+    "/api/venue/finances/order/pay",
+    "/api/venue/finances/order/cancel",
+    "/api/venue/prints",
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WritePreviewInput {
+    path: String,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    data: serde_json::Map<String, Value>,
+}
+
+/// Reconstruct one recovered `emitAjax` POST without accepting a credential or
+/// opening a transport. Secret fields are rejected rather than signed.
+pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
+    let _ = online;
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let request: WritePreviewInput = object(&mut deserializer).map_err(|_| invalid_intent())?;
+    deserializer.end().map_err(|_| invalid_intent())?;
+    if !RECOVERED_WRITE_PATHS.contains(&request.path.as_str()) {
+        return Err(Error::new(
+            "unsupported",
+            "venue preview only reconstructs recovered write paths and never sends them",
+        ));
+    }
+    if request.data.len() > 32 {
+        return Err(invalid_intent());
+    }
+    let timestamp = preview_timestamp(request.timestamp.as_deref())?;
+    let mut fields = Vec::new();
+    for (key, value) in request.data {
+        if [
+            "paySecret",
+            "password",
+            "access_token",
+            "cgAuthorization",
+            "cardNo",
+        ]
+        .contains(&key.as_str())
+            || key.chars().any(char::is_control)
+            || key.chars().count() > MAX_IDENTITY
+        {
+            return Err(invalid_intent());
+        }
+        let text = match value {
+            Value::Null => continue,
+            Value::String(text) if !text.chars().any(char::is_control) && text.chars().count() <= 2000 => text,
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => return Err(invalid_intent()),
+        };
+        fields.push((key, text));
+    }
+    let borrowed: Vec<(&str, String)> = fields.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    Ok(json!({
+        "schema_version": 1,
+        "type": "venue_signed_request_preview",
+        "path": request.path,
+        "request_preview": signed_form_preview(&request.path, &borrowed, &timestamp),
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "evidence_basis": "public_frontend_emitajax_reconstruction",
+        "not_claimed": ["remote_success", "payment", "reservation_created", "authorized_session"],
     }))
 }
 
@@ -713,16 +933,19 @@ pub fn schema() -> Value {
                 "start":{"type":["string","null"],"pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Reservation-intent slot start. Read operations refuse it."},
                 "end":{"type":["string","null"],"pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$","description":"Reservation-intent slot end, strictly after start. Read operations refuse it."}
             }}}},
-        "reservation":{"description":"Offline reservation-intent ledger. No source establishes a venue write endpoint, body or postcondition, so nothing is transmitted; the intent is admitted under an idempotency key and the receipt names the gate a live write would still need.",
+        "reservation":{"description":"Offline reservation-intent ledger plus the public app's signed form preview. Reserve posts /api/reservation/order/submit and cancel posts /api/orders/cancel/batch_space. Nothing is transmitted.",
             "input":{"type":"object","additionalProperties":false,"required":["operation","payload"],
                 "properties":{"operation":{"enum":["reserve","cancel"]},
                     "payload":{"type":"object","additionalProperties":false,"required":["venue_site_id","date"],"properties":{
                         "venue_site_id":{"type":"integer","minimum":1},"date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-                        "start":{"type":["string","null"]},"end":{"type":["string","null"]}}},
+                        "start":{"type":["string","null"]},"end":{"type":["string","null"]},
+                        "space_id":{"type":["string","null"]},"time_id":{"type":["string","null"]},
+                        "week_start_date":{"type":["string","null"]}}},
                     "reservation_id":{"type":["string","null"]},
+                    "preview_timestamp":{"type":["string","null"],"pattern":"^[0-9]{1,16}$"},
                     "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
                     "reconfirm":{"type":"boolean"}}},
-            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis"],
+            "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","request_preview"],
                 "properties":{"type":{"const":"venue_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
                     "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                     "admitted":{"type":"boolean"},"reconfirmed":{"type":"boolean"},
@@ -730,8 +953,13 @@ pub fn schema() -> Value {
                     "required_gate":{"const":"live_venue_session_token_and_slot_recheck"},
                     "remote_request":{"const":false},"network_requests_performed":{"const":false},
                     "write_operations_performed":{"const":false},"remote_postcondition":{"const":"unknown"},
-                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"}}},
-            "network":"None. Offline intent ledger; --online changes nothing."},
+                    "evidence_basis":{"const":"caller_assertion_offline_ledger_admission_only"},
+                    "request_preview":{"type":"object","required":["method","url","headers","body","body_sha256","sent"],
+                        "properties":{"method":{"const":"POST"},"sent":{"const":false}}}}},
+            "network":"None. The preview reproduces emitAjax signing and form encoding; --online changes nothing."},
+        "preview":{"description":"Signed form preview for a recovered write path. Secret fields are refused and nothing is transmitted.",
+            "paths":["/api/reservation/order/submit","/api/orders/cancel/batch_space","/api/venue/finances/order/pay","/api/venue/finances/order/cancel","/api/venue/prints"],
+            "network":"None."},
         "online_requires":{"all":["payload.session.access_token"],"day":["payload.venue_site_id","payload.date"],"codes":["payload.code_key"]},
         "authentication":"Existing access_token from protected stdin only; cgAuthorization header, no login, persistence, refresh or retry.",
         "network_policy":{"default":"offline","opt_in":"--online","host":"cgyy.buaa.edu.cn:443","methods":["GET"],"redirects":false,"timeout_seconds":30,"governor":"shared"},
@@ -976,7 +1204,7 @@ mod tests {
     #[test]
     fn reservation_intent_is_admitted_into_a_caller_owned_ledger() {
         let first = reservation(
-            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"}}"#,
+            r#"{"operation":"reserve","preview_timestamp":"1700000000123","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"}}"#,
             false,
         )
         .unwrap();
@@ -986,12 +1214,21 @@ mod tests {
         assert_eq!(first["network_requests_performed"], false);
         assert_eq!(first["remote_postcondition"], "unknown");
         assert_eq!(first["required_gate"], "live_venue_session_token_and_slot_recheck");
+        assert_eq!(first["request_preview"]["method"], "POST");
+        assert_eq!(first["request_preview"]["url"], "https://cgyy.buaa.edu.cn/venue-zhjs-server/api/reservation/order/submit");
+        assert_eq!(first["request_preview"]["headers"]["sign"], "9bf4f7f2b7355dcea307c3f5f1af633c");
+        assert_eq!(first["request_preview"]["headers"]["app-key"], APP_KEY);
+        assert_eq!(first["request_preview"]["sent"], false);
+        assert_eq!(
+            first["request_preview"]["body"],
+            "venueSiteId=7&reservationDate=2026-12-02&reservationOrderJson=%5B%7B%22spaceId%22%3A%2212%22%2C%22timeId%22%3A%2234%22%2C%22venueSpaceGroupId%22%3Anull%7D%5D&token="
+        );
         let key = first["idempotency_key"].as_str().unwrap().to_owned();
         assert_eq!(key.len(), 64);
 
         // --online must not turn the intent into a request.
         let online = reservation(
-            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"}}"#,
             true,
         )
         .unwrap();
@@ -1000,17 +1237,55 @@ mod tests {
 
         // The same slot with a different date is a different identity.
         let other = reservation(
-            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-03","start":"09:00","end":"10:30"}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-03","start":"09:00","end":"10:30","space_id":"12","time_id":"34"}}"#,
             false,
         )
         .unwrap();
         assert_ne!(other["idempotency_key"], key);
 
         // A duplicate is refused unless reconfirmed.
-        let replay = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":[key.clone()]});
+        let replay = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"},"previous_ledger":[key.clone()]});
         assert_eq!(reservation(&replay.to_string(), false).unwrap()["admitted"], false);
-        let reconfirm = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":[key],"reconfirm":true});
+        let reconfirm = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"},"previous_ledger":[key],"reconfirm":true});
         assert_eq!(reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+
+        let cancel = reservation(
+            r#"{"operation":"cancel","preview_timestamp":"1700000000123","reservation_id":"r1","payload":{"venue_site_id":7,"date":"2026-12-02"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cancel["request_preview"]["headers"]["sign"], "55da8e0ac0d0f18a2b575398eeb1de81");
+        assert_eq!(cancel["request_preview"]["body"], "orderDetailIds=r1");
+        assert_eq!(cancel["request_preview"]["sent"], false);
+    }
+
+    #[test]
+    fn venue_preview_signs_recovered_writes_and_refuses_secrets() {
+        let pay = preview(
+            r#"{"path":"/api/venue/finances/order/pay","timestamp":"1700000000123","data":{"venueTradeNo":"T1","payType":1,"isApp":0}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(pay["request_preview"]["sent"], false);
+        assert_eq!(pay["network_requests_performed"], false);
+        assert_eq!(
+            pay["request_preview"]["headers"]["sign"],
+            sign(
+                "/api/venue/finances/order/pay",
+                &BTreeMap::from([
+                    ("isApp".into(), json!(0)),
+                    ("payType".into(), json!(1)),
+                    ("venueTradeNo".into(), json!("T1")),
+                ]),
+                "1700000000123",
+            )
+        );
+        assert!(preview(
+            r#"{"path":"/api/venue/finances/order/pay","data":{"paySecret":"secret"}}"#,
+            false,
+        )
+        .is_err());
+        assert!(preview(r#"{"path":"/api/login","data":{}}"#, false).is_err());
     }
 
     #[test]

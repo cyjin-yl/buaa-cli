@@ -154,6 +154,12 @@ struct Payload {
     #[serde(default, deserialize_with = "present")]
     end: Option<Text>,
     #[serde(default, deserialize_with = "present")]
+    kind: Option<Text>,
+    #[serde(default, deserialize_with = "present")]
+    begdate: Option<Text>,
+    #[serde(default, deserialize_with = "present")]
+    enddate: Option<Text>,
+    #[serde(default, deserialize_with = "present")]
     page: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     size: Option<u32>,
@@ -208,6 +214,9 @@ impl Payload {
             ("end", self.end.is_some()),
             ("page", self.page.is_some()),
             ("size", self.size.is_some()),
+            ("kind", self.kind.is_some()),
+            ("begdate", self.begdate.is_some()),
+            ("enddate", self.enddate.is_some()),
         ];
         if fields.iter().any(|(field, present)| *present && !operation.fields().contains(field))
             || self.day.as_deref().is_some_and(|day| !valid_day(day))
@@ -635,6 +644,9 @@ fn intent_key(input: &IntentInput<'_>, payload: &Payload) -> String {
         payload.start.as_deref().unwrap_or("").as_bytes(),
         payload.end.as_deref().unwrap_or("").as_bytes(),
         payload.seat_id.as_deref().unwrap_or("").as_bytes(),
+        payload.kind.as_deref().unwrap_or("").as_bytes(),
+        payload.begdate.as_deref().unwrap_or("").as_bytes(),
+        payload.enddate.as_deref().unwrap_or("").as_bytes(),
         input.reservation_id.as_deref().unwrap_or("").as_bytes(),
     ] {
         hasher.update((part.len() as u64).to_be_bytes());
@@ -661,7 +673,7 @@ fn reservation_request_preview(
     request: &IntentInput<'_>,
     payload: &Payload,
 ) -> Result<Value, Error> {
-    let day = payload.day.as_deref().ok_or_else(invalid_intent)?;
+    let day = payload.day.as_deref().unwrap_or("");
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid_intent())?
@@ -675,22 +687,44 @@ fn reservation_request_preview(
     let (path, body, encrypted): (&str, String, bool) = match request.operation {
         Intent::Reserve => {
             let seat = payload.seat_id.as_deref().ok_or_else(invalid_intent)?;
-            // Preserve the browser object's property order before encryption.
-            let plain = format!(
-                "{{\"seat_id\":{},\"day\":{},\"start_time\":{},\"end_time\":{}}}",
-                serde_json::to_string(seat).map_err(|_| invalid_intent())?,
-                serde_json::to_string(day).map_err(|_| invalid_intent())?,
-                serde_json::to_string(&payload.start).map_err(|_| invalid_intent())?,
-                serde_json::to_string(&payload.end).map_err(|_| invalid_intent())?,
-            );
-            ("/v4/space/confirm", plain, true)
+            let plain = if payload.kind.as_deref() == Some("study") {
+                format!(
+                    "{{\"seat_id\":{},\"begdate\":{},\"enddate\":{}}}",
+                    serde_json::to_string(seat).map_err(|_| invalid_intent())?,
+                    serde_json::to_string(&payload.begdate).map_err(|_| invalid_intent())?,
+                    serde_json::to_string(&payload.enddate).map_err(|_| invalid_intent())?,
+                )
+            } else {
+                // The slot object always starts with an empty segment, then the
+                // selected day and times. Property order is the browser's.
+                format!(
+                    "{{\"seat_id\":{},\"segment\":\"\",\"day\":{},\"start_time\":{},\"end_time\":{}}}",
+                    serde_json::to_string(seat).map_err(|_| invalid_intent())?,
+                    serde_json::to_string(day).map_err(|_| invalid_intent())?,
+                    serde_json::to_string(&payload.start).map_err(|_| invalid_intent())?,
+                    serde_json::to_string(&payload.end).map_err(|_| invalid_intent())?,
+                )
+            };
+            let path = if payload.kind.as_deref() == Some("study") {
+                "/v4/space/studyConfirm"
+            } else {
+                "/v4/space/confirm"
+            };
+            (path, plain, true)
         }
-        Intent::Cancel => (
-            "/v4/space/cancel",
+        Intent::Cancel => {
+            let path = if payload.kind.as_deref() == Some("study") {
+                "/v4/space/studyCancel"
+            } else {
+                "/v4/space/cancel"
+            };
+            (
+            path,
             serde_json::to_string(&json!({"id": request.reservation_id.as_deref().ok_or_else(invalid_intent)?}))
                 .map_err(|_| invalid_intent())?,
             false,
-        ),
+            )
+        }
     };
     let wire_body = if encrypted {
         json!({"aesjson": libbook_aes_json(body.as_bytes(), &preview_day)?})
@@ -726,17 +760,35 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         .unwrap_or_default();
     // Read-only expectations do not apply here, so the slot fields are checked
     // directly instead of through `Payload::validate`.
-    if payload.area_id.as_deref().is_none_or(|id| !valid_identity(id))
-        || payload.day.as_deref().is_none_or(|day| !valid_day(day))
-        || payload.start.as_deref().is_none_or(|time| !valid_time(time))
-        || payload.end.as_deref().is_none_or(|time| !valid_time(time))
-        || matches!((&payload.start, &payload.end), (Some(start), Some(end)) if start >= end)
+    let study = payload.kind.as_deref() == Some("study");
+    if payload.kind.as_deref().is_some_and(|kind| kind != "study")
         || payload.session.is_some()
         || payload.library_id.is_some()
         || payload.page.is_some()
         || payload.size.is_some()
         || request.previous_ledger.len() > MAX_LEDGER
         || !request.previous_ledger.iter().all(|key| valid_ledger_key(key))
+    {
+        return Err(invalid_intent());
+    }
+    if study {
+        if payload.start.is_some() || payload.end.is_some() {
+            return Err(invalid_intent());
+        }
+        if matches!(request.operation, Intent::Reserve)
+            && (payload.begdate.as_deref().is_none_or(|day| !valid_day(day))
+                || payload.enddate.as_deref().is_none_or(|day| !valid_day(day))
+                || matches!((&payload.begdate, &payload.enddate), (Some(start), Some(end)) if start > end))
+        {
+            return Err(invalid_intent());
+        }
+    } else if payload.area_id.as_deref().is_none_or(|id| !valid_identity(id))
+        || payload.day.as_deref().is_none_or(|day| !valid_day(day))
+        || payload.start.as_deref().is_none_or(|time| !valid_time(time))
+        || payload.end.as_deref().is_none_or(|time| !valid_time(time))
+        || matches!((&payload.start, &payload.end), (Some(start), Some(end)) if start >= end)
+        || payload.begdate.is_some()
+        || payload.enddate.is_some()
     {
         return Err(invalid_intent());
     }
@@ -1141,10 +1193,21 @@ mod tests {
 
     #[test]
     fn libbook_aes_preview_matches_the_frontend_vector() {
-        let plain = br#"{"seat_id":"S-9","day":"2026-12-02","start_time":"09:00","end_time":"11:00"}"#;
+        let plain = br#"{"seat_id":"S-9","segment":"","day":"2026-12-02","start_time":"09:00","end_time":"11:00"}"#;
         assert_eq!(
             libbook_aes_json(plain, "20261202").unwrap(),
-            "sbG/hxT48buLLg2JPVceG62KimhgvtHu3B2XWjeE/BalI41KpUIy18ixA8zwXVaappAlnFWKQGthG1WT7e35VaODksxllETxgQ+rVGah8K4="
+            "sbG/hxT48buLLg2JPVceGySyhcPstv1P9K1YkkLjjKyqShxV7ePPUcnMgSCeZOq6CINER+P4Mu+CtPaQudG5cZvf5damSDbl796YI1zs/vcgdRjS12MY8sPMWar9zsbu"
+        );
+        assert_eq!(
+            libbook_aes_json(
+                br#"{"seat_id":"S-9","begdate":"2026-12-02","enddate":"2026-12-05"}"#,
+                "20261202",
+            )
+            .unwrap(),
+            concat!(
+                "sbG/hxT48buLLg2JPVceG9UIofoAsz6LuvdPkBemPZygLsOedoHS51rv9PxhzZV",
+                "KpKP2IKTw5x681mtZra32rQ=="
+            )
         );
     }
 
@@ -1163,6 +1226,14 @@ mod tests {
         assert_eq!(first["required_gate"], "live_library_token_and_seat_availability_recheck");
         assert_eq!(first["request_preview"]["method"], "POST");
         assert_eq!(first["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/confirm");
+        let study = reservation(
+            r#"{"operation":"reserve","payload":{"kind":"study","seat_id":"S-9","begdate":"2026-12-02","enddate":"2026-12-05"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(study["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/studyConfirm");
+        assert_eq!(study["request_preview"]["sent"], false);
+        assert_eq!(study["network_requests_performed"], false);
         assert_eq!(first["request_preview"]["sent"], false);
         assert_eq!(first["request_preview"]["encryption"]["cipher"], "AES-128-CBC");
         assert!(first["request_preview"]["body"]["aesjson"].is_string());

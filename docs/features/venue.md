@@ -20,22 +20,24 @@ body withheld; a challenge or `401` is reported rather than retried.
 Offline, reads return `unsupported` with `reason: "offline"` and perform no
 I/O.
 
-## Reservation intents
+## Reservation intents and signed previews
 
-**No source establishes a reservation endpoint, request body or
-postcondition for this platform.** The module header says so explicitly
-("no login, refresh or writes"), and nothing in the repository adds one. So a
-reservation is never transmitted. Instead:
+The public app's `emitAjax` signs every request and posts writes as
+`application/x-www-form-urlencoded`. Reserve is
+`POST /api/reservation/order/submit`; cancel is
+`POST /api/orders/cancel/batch_space`. The CLI reproduces the `app-key`,
+timestamp, MD5 signature and form body. It never transmits them.
 
 ```sh
-printf '%s' '{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"}}' \
+printf '%s' '{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"}}' \
   | buaa venue reserve
 ```
 
 `buaa venue reserve|cancel` validates a typed intent (site, date, `HH:MM` slot
-bounds, and the reservation identity for a cancel), derives a 64-hex
-idempotency key over exactly those fields, and admits it into a caller-owned
-ledger. The receipt says so plainly:
+bounds, frontend `space_id`/`time_id`, and the reservation identity for a
+cancel), derives a 64-hex idempotency key, and admits it into a caller-owned
+ledger. The receipt's `request_preview` carries the signed form with
+`sent: false`. It also says:
 
 - `remote_request: false`, `network_requests_performed: false`,
   `write_operations_performed: false`
@@ -49,5 +51,7 @@ transport. A key already present in `previous_ledger` is refused unless
 `reconfirm: true` is supplied, so replaying a command cannot double-admit an
 intent. The caller owns ledger persistence.
 
-Closing the loop needs a live venue session token, a slot recheck at
-invitation time and a reviewed write contract — none of which exists today.
+`buaa venue preview` reconstructs the same wrapper for the other recovered
+write paths: payment, payment cancellation and print. It refuses secret
+fields (`paySecret`, card number, access token) and performs no request.
+Remote acceptance and postconditions remain unverified.
