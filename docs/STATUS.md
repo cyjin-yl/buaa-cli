@@ -4069,3 +4069,16 @@ property order, including the empty `segment`. `kind: "study"` previews
 `/v4/space/studyConfirm` (AES) and `/v4/space/studyCancel` (`{id}`). No
 request is made.
 
+
+## 2026-12-08: library seat actions (sign-in, leave, checkout, collect)
+
+The booking chunk's QR dialog builds one object for sign-in, leave and
+checkout: the booking `query`, the booking id and, when seat points are
+enabled, `{lat,lng,time}`. All three are AES-wrapped. Collect and uncollect
+post plain `{space_id}`. `buaa libbook preview` reproduces these five call
+sites without a transport and refuses `studySign`, whose call site is absent
+from the retained bundles.
+
+One defect was caught by the fixed vector: building the object through
+`serde_json::Map` sorted the keys and produced a different ciphertext than the
+browser. The preview now assembles the object in the browser's property order.

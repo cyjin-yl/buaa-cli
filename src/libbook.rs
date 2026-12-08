@@ -749,6 +749,155 @@ fn reservation_request_preview(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionPoints {
+    lat: serde_json::Number,
+    lng: serde_json::Number,
+    time: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionPreviewInput {
+    operation: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    space_id: Option<String>,
+    #[serde(default)]
+    points: Option<ActionPoints>,
+}
+
+fn beijing_key_day() -> Result<String, Error> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid_intent())?
+        .as_secs() as i64;
+    Ok(chrono::DateTime::<chrono::Utc>::from_timestamp(seconds + 8 * 3600, 0)
+        .ok_or_else(invalid_intent)?
+        .format("%Y%m%d")
+        .to_string())
+}
+
+fn action_plaintext(input: &ActionPreviewInput) -> Result<String, Error> {
+    // The browser's object order is query, id, points. `serde_json::Map` sorts
+    // keys by default, so the object is assembled by hand.
+    let mut body = String::from("{");
+    let mut separator = "";
+    if let Some(query) = &input.query {
+        if query.chars().count() > 2000 || query.chars().any(char::is_control) {
+            return Err(invalid_intent());
+        }
+        body.push_str(separator);
+        body.push_str("\"query\":");
+        body.push_str(&serde_json::to_string(query).map_err(|_| invalid_intent())?);
+        separator = ",";
+    }
+    let id = input.id.as_deref().ok_or_else(invalid_intent)?;
+    if !valid_identity(id) {
+        return Err(invalid_intent());
+    }
+    body.push_str(separator);
+    body.push_str("\"id\":");
+    body.push_str(&serde_json::to_string(id).map_err(|_| invalid_intent())?);
+    if let Some(points) = &input.points {
+        if !points.lat.as_f64().is_some_and(f64::is_finite)
+            || !points.lng.as_f64().is_some_and(f64::is_finite)
+            || points.time < 0
+        {
+            return Err(invalid_intent());
+        }
+        body.push_str(",\"points\":{\"lat\":");
+        body.push_str(&points.lat.to_string());
+        body.push_str(",\"lng\":");
+        body.push_str(&points.lng.to_string());
+        body.push_str(",\"time\":");
+        body.push_str(&points.time.to_string());
+        body.push('}');
+    }
+    body.push('}');
+    Ok(body)
+}
+
+/// Preview one recovered seat action. Sign-in, leave and checkout share the
+/// QR call site's `{query,id,points?}` object and its AES wrapper. Collect and
+/// uncollect post `{space_id}` without encryption. Nothing is transmitted.
+pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
+    let _ = online;
+    let request: ActionPreviewInput = parse_object(input).map_err(|_| invalid_intent())?;
+    let (path, plain, encrypted) = match request.operation.as_str() {
+        "signin" | "leave" | "checkout" => {
+            if request.space_id.is_some() {
+                return Err(invalid_intent());
+            }
+            let path = match request.operation.as_str() {
+                "signin" => "/v4/space/signin",
+                "leave" => "/v4/space/leave",
+                "checkout" => "/v4/space/checkout",
+                _ => unreachable!(),
+            };
+            (path, action_plaintext(&request)?, true)
+        }
+        "collect" | "uncollect" => {
+            if request.id.is_some() || request.query.is_some() || request.points.is_some() {
+                return Err(invalid_intent());
+            }
+            let space = request.space_id.as_deref().ok_or_else(invalid_intent)?;
+            if !valid_identity(space) {
+                return Err(invalid_intent());
+            }
+            let path = if request.operation == "collect" {
+                "/v4/member/collectseat"
+            } else {
+                "/v4/member/uncollectseat"
+            };
+            (path, format!("{{\"space_id\":{}}}", serde_json::to_string(space).unwrap()), false)
+        }
+        _ => {
+            return Err(Error::new(
+                "unsupported",
+                "libbook preview only reconstructs signin, leave, checkout, collect and uncollect",
+            ))
+        }
+    };
+    let preview_day = beijing_key_day()?;
+    let wire_body = if encrypted {
+        json!({"aesjson": libbook_aes_json(plain.as_bytes(), &preview_day)?})
+    } else {
+        serde_json::from_str(&plain).map_err(|_| invalid_intent())?
+    };
+    let bytes = serde_json::to_vec(&wire_body).map_err(|_| invalid_intent())?;
+    Ok(json!({
+        "schema_version": 1,
+        "type": "libbook_action_request_preview",
+        "operation": request.operation,
+        "request_preview": {
+            "method": "POST",
+            "url": format!("{ORIGIN}{path}"),
+            "headers": {
+                "authorization": "bearer<caller-supplied-token>",
+                "content-type": "application/json",
+                "x-requested-with": "XMLHttpRequest",
+            },
+            "body": wire_body,
+            "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+            "encryption": if encrypted {
+                json!({"cipher":"AES-128-CBC","padding":"PKCS7","key_day":preview_day,"iv":"ZZWBKJ_ZHIHUAWEI"})
+            } else { Value::Null },
+            "sent": false,
+        },
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "evidence_basis": "public_frontend_call_site_reconstruction",
+        "not_claimed": ["checked_in", "left_seat", "checked_out", "collected", "remote_confirmation"],
+    }))
+}
+
 /// Admit one typed library seat-reservation intent into a caller-owned ledger.
 pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     let request: IntentInput<'_> = parse_object(input).map_err(|_| invalid_intent())?;
@@ -906,7 +1055,9 @@ pub fn schema() -> Value {
                         "properties":{"method":{"const":"POST"},"url":{"type":"string"},"headers":{"type":"object"},
                             "body":{"type":"object"},"body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                             "encryption":{"type":["object","null"]},"sent":{"const":false}}}}},
-            "network":"None. Offline intent ledger; --online changes nothing."}})
+            "network":"None. Offline intent ledger; --online changes nothing."},
+        "preview":{"description":"Offline previews for recovered seat actions. signin, leave and checkout encrypt {query,id,points?}; collect and uncollect post {space_id}. Nothing is transmitted.",
+            "network":"None."}})
 }
 
 #[cfg(test)]
@@ -1209,6 +1360,47 @@ mod tests {
                 "KpKP2IKTw5x681mtZra32rQ=="
             )
         );
+    }
+
+    #[test]
+    fn seat_action_previews_match_the_recovered_call_sites() {
+        let plain = br#"{"query":"q","id":"B1"}"#;
+        assert_eq!(
+            libbook_aes_json(plain, "20261202").unwrap(),
+            ["Ojak", "Euh6", "ib7L", "22Fn", "hOQF", "otZ6", "dn4i", "cxxk", "aQ4Z", "uZq2", "uqQ="].concat()
+        );
+        let signin = preview(r#"{"operation":"signin","id":"B1","query":"q"}"#, false).unwrap();
+        let day = signin["request_preview"]["encryption"]["key_day"].as_str().unwrap();
+        assert_eq!(signin["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/signin");
+        assert_eq!(signin["request_preview"]["body"]["aesjson"], libbook_aes_json(plain, day).unwrap());
+        assert_eq!(signin["request_preview"]["sent"], false);
+        assert_eq!(signin["network_requests_performed"], false);
+        let located: ActionPreviewInput = serde_json::from_str(
+            r#"{"operation":"leave","id":"B1","points":{"lat":39.9,"lng":116.3,"time":1700000000}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            action_plaintext(&located).unwrap(),
+            r#"{"id":"B1","points":{"lat":39.9,"lng":116.3,"time":1700000000}}"#
+        );
+        assert_eq!(
+            preview(r#"{"operation":"leave","id":"B1"}"#, false).unwrap()["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/leave"
+        );
+        assert_eq!(
+            preview(r#"{"operation":"checkout","id":"B1"}"#, false).unwrap()["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/checkout"
+        );
+        let collect = preview(r#"{"operation":"collect","space_id":"S-9"}"#, false).unwrap();
+        assert_eq!(collect["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/member/collectseat");
+        assert_eq!(collect["request_preview"]["body"]["space_id"], "S-9");
+        assert!(collect["request_preview"]["encryption"].is_null());
+        assert_eq!(
+            preview(r#"{"operation":"uncollect","space_id":"S-9"}"#, false).unwrap()["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/member/uncollectseat"
+        );
+        assert!(preview(r#"{"operation":"studySign","id":"B1"}"#, false).is_err());
+        assert!(preview(r#"{"operation":"collect","id":"B1"}"#, false).is_err());
     }
 
     #[test]

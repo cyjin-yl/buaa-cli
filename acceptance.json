@@ -767,7 +767,7 @@
       "title": "Library seat availability and bookings",
       "status": "partial-live-verified",
       "summary": "Library seat browse/bookings (booking.lib)",
-      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed slot and study-seat reserve/cancel intents into a caller-owned idempotency ledger with frontend-derived AES request previews that are never transmitted.",
+      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed slot and study-seat reserve/cancel intents into a caller-owned idempotency ledger with frontend-derived AES request previews that are never transmitted. Sign-in, leave, checkout, collect and uncollect have offline previews from their recovered call sites.",
       "evidence": {
         "reservation_intent_2026_12_02": {
           "command": "buaa libbook reserve|cancel",

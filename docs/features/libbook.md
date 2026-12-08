@@ -49,3 +49,25 @@ A repeated key is refused unless `reconfirm: true`. Closing the loop needs a
 live token, a seat availability recheck at booking time and a reviewed sender.
 The request wrapper is reconstructed; remote acceptance and postconditions are
 not.
+
+## Seat action previews
+
+`buaa libbook preview` reconstructs the other recovered call sites without
+sending them:
+
+```sh
+printf '%s' '{"operation":"signin","id":"B1","query":"q"}' | buaa libbook preview
+```
+
+| Operation | Endpoint | Body |
+| --- | --- | --- |
+| `signin` | `/v4/space/signin` | AES `{query?,id,points?}` |
+| `leave` | `/v4/space/leave` | AES `{query?,id,points?}` |
+| `checkout` | `/v4/space/checkout` | AES `{query?,id,points?}` |
+| `collect` | `/v4/member/collectseat` | plain `{space_id}` |
+| `uncollect` | `/v4/member/uncollectseat` | plain `{space_id}` |
+
+The three occupancy actions share one call site: the QR dialog posts the
+booking's `query`, the booking id and, when the deployment requires seat
+points, `{lat,lng,time}`. The object keeps the browser's property order before
+encryption. `studySign` has no recovered call site, so it is refused.
