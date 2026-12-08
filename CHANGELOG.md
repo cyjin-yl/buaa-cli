@@ -48,6 +48,8 @@
 
 ## Unreleased
 
+- ihome: add an offline preview allowlist for 62 public-frontend request
+  configurations, including dynamic appeal paths and notice-annex download.
 - previews: reject case-insensitive credential aliases, duplicate fields and
   unsafe dynamic path suffixes; bind direct-preview hashes to the exact
   ordered bytes emitted and serialize numbers like JavaScript `JSON.stringify`.

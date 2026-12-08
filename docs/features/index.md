@@ -40,6 +40,7 @@ description: buaa-cli 的校园功能指南索引：每项功能的本地契约�
 | [基物实验选课](physics-select.md) | `buaa physics-experiment` | 纯离线的预览、回放与提交准入（调用方自有账本）；没有经授权的实验服务契约，在线读取、选课与退课均未验证 |
 | [公告与附件](announcements.md) | `buaa announcements list\|article\|document\|history` | 已观测到多个学院的列表/正文切片与一个源声明 PDF；`document` 可按序号选择已声明附件并校验字节形状，但非 PDF 字节取回仍被出口拒绝 |
 | [研讨室](venue.md) | `buaa venue [--online]`、`buaa venue reserve\|cancel`、`buaa venue preview` | 读已实测；34 个已还原端点生成 GET/POST 签名预览，不发出请求 |
+| [ihome 诉求板](ihome.md) | `buaa ihome list\|detail [--online]`、`buaa ihome session --online`、`buaa ihome preview` | 列表与一次会话读取已实测；62 个公共前端请求配置生成离线预览，附件下载只还原请求、不取回字节 |
 | [图书馆座位](libbook.md) | `buaa libbook libraries\|areas\|area\|seats\|bookings [--online]`、`buaa libbook reserve\|cancel`、`buaa libbook preview` | 读已实测（含空预约列表）；预约、签到、离座、退座与收藏生成前端同构预览，不发出请求 |
 | [SPOC](spoc.md) | `buaa spoc surface\|script`、`buaa spoc inventory`、`buaa spoc preview` | 公共表面、371 个请求配置与通用 inco AES 预览已还原；授权课程目录仍无会话/具体 sqlid 契约，只记录意图 |
 | [研究生课表](timetable-pg.md) | `buaa timetable session [--online]`、`buaa timetable-pg parse` | 已实测 20261 学期的原生读；`terms` 学期列表读取已实现但未在线观测 |

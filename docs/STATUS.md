@@ -4111,3 +4111,43 @@ input, building query strings for GET, JSON for direct POST and form bodies
 for `selfRequest`. Ordered fields preserve caller order; credentials and
 unknown path/method pairs are refused. The 17 SPOC library cases include the
 full-allowlist regression. No request is sent.
+
+## 2026-12-09: ihome frontend endpoint preview wave
+
+A fresh Camoufox GET-only observation loaded `https://i.buaa.edu.cn/web/`,
+retained the public app and all 15 webpack chunks, and stopped at SSO without
+submitting credentials. Seven business API GETs returned HTTP 401 and were
+not retried; the only POST, `/api/mobile/accesslog`, was aborted by the
+observation policy. Static extraction recovered 62 non-authentication request
+configurations across AI, appeal, comment, department, notice, mobile, manager,
+user and notice-annex download wrappers.
+
+`buaa ihome preview` now admits only that allowlist, reconstructs GET query
+or ordered JSON body bytes, emits a fixed referrer plus bearer/token placeholders and reports
+`sent:false`, `network_requests_performed:false` and
+`remote_postcondition:"unknown"`. Dynamic paths require one closed segment;
+credentials, duplicates, nested values and unrecovered endpoints refuse.
+The notice-annex download route is preview-only and never fetches an
+attachment. Focused ihome preview tests and native schema/hash checks are
+part of the release gate; account scope, remote acceptance and postconditions
+remain unverified.
+
+## 2026-12-09: v1.2.0 independent-review hardening
+
+The release candidate received an independent static review. Concrete findings
+were repaired before publication: venue reservation intents now reject
+read-only/credential payload members, `week_start_date` participates in the
+`venue-reservation-v2` idempotency key, and reserve/cancel schemas mirror
+runtime null semantics. SPOC direct previews emit and hash the exact ordered
+JSON string rather than a reparsed object; non-empty compatibility `data`
+objects are refused for direct/venue previews. Libbook study intents reject
+slot-only fields and unvalidated cancel dates, and operation-irrelevant
+preview members are refused. Credential screening covers case/separator
+aliases, inco fields enforce the 32-item bound, and the SPOC dynamic
+`sslmid` query is closed to one identifier. The electricity polling floor is
+consistently 900 seconds. Focused regression gates passed; the final full
+release gate passed 1912 tests with 0 failures and 3 ignored across 32 suites,
+plus strict all-target clippy, formatter check and release build. One existing
+`ihome_session_cli` stdin test produced a load-sensitive BrokenPipe in the
+first full run, passed in isolation, and passed in the complete rerun; it was
+not modified. Independent review completed with no remaining findings.

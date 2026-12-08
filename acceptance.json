@@ -288,7 +288,7 @@
         "release_review_2026_12_09": {
           "command": "buaa spoc preview; buaa schema",
           "implemented": "Ordered scalar fields preserve caller order for inco and direct previews; multi-member inco data objects require fields, direct previews accept only empty data objects, and both forms enforce 32 fields. Duplicate and case-insensitive credential-shaped names are refused. Direct POST body is the exact ordered JSON string and its hash binds those bytes; queryZdylmInfo requires one closed sslmid value. Both outputs declare remote_postcondition unknown.",
-          "verification": "Focused SPOC library tests passed 17/17 after the final source edit; native schema/output and hash checks are part of the v1.2.0 release gate."
+          "verification": "Focused SPOC library tests passed 17/17 after the final source edit; native schema/output and hash checks passed, and the final locked offline release suite passed 1912 tests with 0 failures and 3 ignored across 32 suites."
         },
         "direct_preview_2026_12_08": {
           "command": "buaa spoc preview with path, method and ordered fields",
@@ -926,8 +926,14 @@
       "id": "ihome",
       "title": "ihome announcements",
       "status": "live-verified",
-      "acceptance": "Incremental dated full text, exact source and attachments.",
+      "acceptance": "Incremental dated full text, exact source and attachment previews; 62 recovered public-frontend request configurations are enumerated in the schema and admitted through an offline ordered-field preview allowlist.",
       "evidence": {
+        "frontend_preview_2026_12_09": {
+          "command": "buaa ihome preview; buaa schema",
+          "implemented": "A fresh Camoufox GET-only observation reached the ihome SPA, recorded seven API GETs to authentication-required endpoints returning HTTP 401 without retry, and retained the public app plus all 15 webpack chunks. Static extraction recovered 62 non-authentication request configurations spanning AI, appeal, comment, department, notice, mobile, manager, user and notice-annex download wrappers. The preview accepts a concrete path, method and ordered scalar fields, reconstructs GET query or JSON body bytes, emits a fixed referrer plus bearer/token placeholders and reports sent false. Unsafe dynamic path segments, fixed-query duplicates and credential-shaped fields are refused.",
+          "verification": "Four focused ihome preview library tests and one CLI end-to-end test passed. Native release-binary checks passed for all 62 schema endpoints, query/dynamic/JSON hashes, notice-annex output, refusal edges, capabilities equality and private-marker absence. The final locked offline release suite passed 1912 tests with 0 failures and 3 ignored across 32 suites; strict all-target clippy and formatter checks passed.",
+          "boundary": "No credential, authenticated request, attachment download or campus write was performed. The specific account scope, remote acceptance and postconditions remain unverified; auth/login/upload/telemetry endpoints are deliberately excluded."
+        },
         "2026_11_09_live": "PR170 merged (commit 6760fee85804; PR state closed/merged). Live CAS authentication succeeded with real campus credentials: SSO sign-on to i.buaa.edu.cn, fragment token consumed, no auth_latched. list read with limit=20, page=1: result entries, 20 entries returned (total=20, last_page=1, has_more=false). entry0: id=14694, status published, reply_count=1, created_at=2026-11-09. The earlier limit=1 attempt degraded as upstream_shape because the server returns its own per_page=20 regardless of the requested limit, tripping the adapter page-size contract: a request-parameter mismatch, not a code defect. Governor state clean.",
         "live_read_2026_11_06": {
           "scope": "One list page at the default page size, using owner-authorized protected-stdin CAS at commit 38c7ba78e0e867495dfc19556474afe922f633cb plus the documentation-only successor.",

@@ -74,11 +74,12 @@
 //!   that were already admitted are preserved and reported as a `partial`
 //!   traversal. The traversal is never reported as complete and the
 //!   incremental cursor is not advanced.
-//! * Attachments are never downloaded. No modern attachment-download contract
-//!   has been reviewed; legacy `php-ihome` upload/attachment routes are not
-//!   evidence about the modern appeal service, so no attachment
-//!   endpoint is guessed here. Only URLs that the upstream record itself
-//!   declares are reported, with their presence, and they are never fetched.
+//! * Attachments are never downloaded. The public frontend establishes the
+//!   notice-annex download request, which `preview` reconstructs offline with
+//!   an output-only token placeholder. Legacy `php-ihome` upload/attachment
+//!   routes are not evidence about the modern appeal service. Only URLs that
+//!   the upstream record itself declares are reported, with their presence,
+//!   and they are never fetched.
 //! * WebVPN URL encryption is an upstream client-side detail and is not
 //!   implemented; only direct HTTPS to `i.buaa.edu.cn` is used. The current
 //!   idle window is unknown and never blocks, delays or rewrites a request.
@@ -102,13 +103,14 @@
 //! https://github.com/BUAASubnet/UBAA/blob/e8a397fcb35a68147eee65a94c66ffb84e2f09fe/shared/src/commonMain/kotlin/cn/edu/ubaa/api/feature/IhomeProtocol.kt
 //! https://github.com/BUAASubnet/UBAA/blob/e8a397fcb35a68147eee65a94c66ffb84e2f09fe/shared/src/commonMain/kotlin/cn/edu/ubaa/api/feature/IhomeUpstreamClient.kt
 //!
-//! Nothing here has been exercised against the live campus service; the
-//! endpoint contract is the documented one and the online acceptance of this
-//! adapter is still unverified.
+//! Legacy list/session reads have bounded live evidence recorded in
+//! `acceptance.json`. The frontend preview allowlist is offline only and does
+//! not establish authenticated access to the recovered endpoints.
 
 use crate::governor::{self, Governor, Outcome};
 use crate::html::{ChallengeAssessment, assess_challenge_body};
 use crate::net::{self, CacheStatus, Error, Response};
+use crate::preview::{credential_field, js_number, scalar_json};
 use crate::recordings::session::{self as cas, CasService, SsoCredentials};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
@@ -126,6 +128,9 @@ use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 use zeroize::Zeroizing;
+
+#[path = "ihome_endpoints.rs"]
+mod endpoints;
 
 const IHOME_ORIGIN: &str = "https://i.buaa.edu.cn";
 const IHOME_API_PATH: &str = "/api/appeal";
@@ -236,7 +241,7 @@ fn token_required() -> Error {
 fn attachment_download_unsupported() -> Error {
     Error::new(
         "unsupported",
-        "ihome attachment download is not implemented; the platform exposes no dedicated attachment endpoint and the legacy attachment contract is unknown",
+        "ihome attachment download is not implemented; preview reconstructs the notice-annex request but no attachment bytes are fetched",
     )
 }
 
@@ -4143,6 +4148,255 @@ fn run_input_schema(operation: &str, base: Value) -> Value {
     schema
 }
 
+const MAX_PREVIEW_FIELDS: usize = 32;
+const MAX_PREVIEW_IDENTITY: usize = 2_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewInput {
+    path: String,
+    method: String,
+    #[serde(default)]
+    fields: Vec<(String, Value)>,
+}
+
+fn preview_endpoint(path: &str, method: &str) -> Option<(&'static str, &'static str, bool)> {
+    for &(template, candidate_method, wrapper, dynamic) in endpoints::ENDPOINTS {
+        if candidate_method != method {
+            continue;
+        }
+        if !dynamic {
+            if template == path {
+                return Some((template, wrapper, false));
+            }
+            continue;
+        }
+        let mut parts = template.split("{}");
+        let prefix = parts.next().unwrap_or_default();
+        let suffix = parts.next().unwrap_or_default();
+        if parts.next().is_some()
+            || !path.starts_with(prefix)
+            || !path.ends_with(suffix)
+            || path.len() <= prefix.len() + suffix.len()
+        {
+            continue;
+        }
+        let identity = &path[prefix.len()..path.len() - suffix.len()];
+        if !identity.is_empty()
+            && identity != "."
+            && identity != ".."
+            && identity.chars().count() <= MAX_PREVIEW_IDENTITY
+            && identity
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Some((template, wrapper, true));
+        }
+    }
+    None
+}
+
+fn preview_wire(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(js_number(number)),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn ordered_preview_object(fields: &[(String, Value)]) -> Result<String, Error> {
+    let mut body = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index != 0 {
+            body.push(',');
+        }
+        body.push_str(
+            &serde_json::to_string(key).map_err(|_| invalid_input("invalid preview key"))?,
+        );
+        body.push(':');
+        body.push_str(&scalar_json(value).ok_or_else(|| invalid_input("invalid preview value"))?);
+    }
+    body.push('}');
+    Ok(body)
+}
+
+/// Reconstruct one recovered public-frontend ihome request without accepting
+/// credentials or opening a transport. Dynamic path values and ordered scalar
+/// fields are caller-supplied; the endpoint, method and wrapper are not.
+pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
+    let _ = online;
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let request: PreviewInput = deserialize_object(&mut deserializer)
+        .map_err(|_| invalid_input("invalid ihome preview input"))?;
+    deserializer
+        .end()
+        .map_err(|_| invalid_input("invalid ihome preview input"))?;
+    let method = request.method.to_ascii_uppercase();
+    if method != "GET" && method != "POST" {
+        return Err(invalid_input("ihome preview method must be GET or POST"));
+    }
+    let (template, wrapper, dynamic) =
+        preview_endpoint(&request.path, &method).ok_or_else(|| {
+            invalid_input("the selected ihome path/method is not in the recovered allowlist")
+        })?;
+    if request.fields.len() > MAX_PREVIEW_FIELDS {
+        return Err(invalid_input("too many ihome preview fields"));
+    }
+    let mut fixed_keys = std::collections::BTreeSet::new();
+    if let Some((_, query)) = request.path.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((key, _)) = pair.split_once('=') {
+                fixed_keys.insert(key);
+            }
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for (key, value) in &request.fields {
+        if fixed_keys.contains(key.as_str())
+            || credential_field(key)
+            || !names.insert(key.clone())
+            || key.is_empty()
+            || key.chars().count() > MAX_PREVIEW_IDENTITY
+            || key.chars().any(char::is_control)
+            || value.is_null()
+            || matches!(value, Value::Array(_) | Value::Object(_))
+        {
+            return Err(invalid_input("invalid ihome preview field"));
+        }
+        if let Value::String(text) = value
+            && (text.chars().count() > 2_000 || text.chars().any(char::is_control))
+        {
+            return Err(invalid_input("invalid ihome preview string field"));
+        }
+    }
+    if wrapper == "none" && !request.fields.is_empty() {
+        return Err(invalid_input(
+            "this ihome endpoint has no recovered caller fields",
+        ));
+    }
+    let mut headers = json!({
+        "Accept": "application/json",
+        "Authorization": "Bearer <caller-supplied-token>",
+        "Referer": IHOME_REFERER,
+    });
+    let (url, body, body_kind) = if method == "GET" {
+        if request.path == "/notice/annex/download?" {
+            if request.fields.len() != 1 || request.fields[0].0 != "id" {
+                return Err(invalid_input(
+                    "notice annex download requires exactly one id field",
+                ));
+            }
+            let id = match &request.fields[0].1 {
+                Value::String(text)
+                    if !text.is_empty()
+                        && text != "."
+                        && text != ".."
+                        && text.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                        }) =>
+                {
+                    text.clone()
+                }
+                Value::Number(number) => number
+                    .as_u64()
+                    .filter(|id| *id > 0)
+                    .map(|id| id.to_string())
+                    .ok_or_else(|| invalid_input("invalid notice annex id"))?,
+                _ => return Err(invalid_input("invalid notice annex id")),
+            };
+            (
+                format!(
+                    "{IHOME_ORIGIN}/api/notice/annex/download?id={}&token=%3Ccaller-supplied-token%3E",
+                    encode_uri_component(&id)
+                ),
+                String::new(),
+                "query",
+            )
+        } else {
+            let mut query = String::new();
+            for (key, value) in &request.fields {
+                let Some(text) = preview_wire(value) else {
+                    return Err(invalid_input("invalid ihome query value"));
+                };
+                if !query.is_empty() {
+                    query.push('&');
+                }
+                query.push_str(&encode_uri_component(key));
+                query.push('=');
+                query.push_str(&encode_uri_component(&text));
+            }
+            let separator = if request.path.contains('?') { '&' } else { '?' };
+            let url = if query.is_empty() {
+                format!("{IHOME_ORIGIN}/api{}", request.path)
+            } else {
+                format!("{IHOME_ORIGIN}/api{}{separator}{query}", request.path)
+            };
+            (url, String::new(), "query")
+        }
+    } else if wrapper == "data" {
+        headers["Content-Type"] = json!("application/json");
+        (
+            format!("{IHOME_ORIGIN}/api{}", request.path),
+            ordered_preview_object(&request.fields)?,
+            "json",
+        )
+    } else {
+        (
+            format!("{IHOME_ORIGIN}/api{}", request.path),
+            String::new(),
+            "empty",
+        )
+    };
+    let body_sha256 = format!("{:x}", Sha256::digest(body.as_bytes()));
+    Ok(json!({
+        "schema_version": 1,
+        "type": "ihome_request_preview",
+        "path": request.path,
+        "endpoint": template,
+        "method": method,
+        "wrapper": wrapper,
+        "dynamic": dynamic,
+        "request_preview": {
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body": body,
+            "body_sha256": body_sha256,
+            "body_kind": body_kind,
+            "sent": false,
+        },
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "evidence_basis": "public_frontend_request_config_reconstruction",
+        "not_claimed": ["remote_success", "remote_postcondition", "authorized_session"],
+    }))
+}
+
 /// Machine-readable stdin/output contracts for CLI integration.
 pub fn schema() -> Value {
     let mut contract = json!({
@@ -4271,12 +4525,68 @@ pub fn schema() -> Value {
                 }
             }
         },
+        "preview": {
+            "input": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "method"],
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "method": {"type": "string", "pattern": "^([Gg][Ee][Tt]|[Pp][Oo][Ss][Tt])$"},
+                    "fields": {"type": "array", "maxItems": MAX_PREVIEW_FIELDS, "items": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"type": "string"}, {"type": ["string", "number", "boolean"]}], "items": false}}
+                }
+            },
+            "options": {
+                "--online": "Accepted for command consistency; preview performs no transport and changes nothing."
+            },
+            "endpoints": endpoints::ENDPOINTS.iter().map(|(path, method, wrapper, dynamic)| json!({
+                "path": path,
+                "method": method,
+                "wrapper": wrapper,
+                "dynamic": dynamic
+            })).collect::<Vec<_>>(),
+            "output": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schema_version","type","path","endpoint","method","wrapper","dynamic","request_preview","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","not_claimed"],
+                "properties": {
+                    "schema_version": {"const": 1},
+                    "type": {"const": "ihome_request_preview"},
+                    "path": {"type": "string"},
+                    "endpoint": {"type": "string"},
+                    "method": {"enum": ["GET", "POST"]},
+                    "wrapper": {"enum": ["params", "data", "none"]},
+                    "dynamic": {"type": "boolean"},
+                    "request_preview": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["method","url","headers","body","body_sha256","body_kind","sent"],
+                        "properties": {
+                            "method": {"enum": ["GET", "POST"]},
+                            "url": {"type": "string"},
+                            "headers": {"type": "object"},
+                            "body": {"type": "string"},
+                            "body_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                            "body_kind": {"enum": ["json", "query", "empty"]},
+                            "sent": {"const": false}
+                        }
+                    },
+                    "remote_request": {"const": false},
+                    "network_requests_performed": {"const": false},
+                    "write_operations_performed": {"const": false},
+                    "remote_postcondition": {"const": "unknown"},
+                    "evidence_basis": {"const": "public_frontend_request_config_reconstruction"},
+                    "not_claimed": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        },
         "unknown": {
-            "attachment_download": "No modern attachment-download contract has been reviewed. Legacy php-ihome routes belong to a different historical social platform and are not endpoint evidence for this appeal service. Extraction covers recognized declared absolute URLs in body_data/image fields only, not a complete inventory; nonempty annex layouts and remote existence remain unverified. No URL is fetched.",
+            "attachment_download": "The public frontend establishes GET /api/notice/annex/download?id=<id>&token=<token> for notice annexes. ihome preview reconstructs that request with an output-only token placeholder; no attachment is fetched and remote existence, rights and postconditions remain unverified. Legacy php-ihome routes belong to a different historical social platform and are not endpoint evidence for this appeal service.",
             "webvpn": "WebVPN URL encryption is an upstream client-side detail. It is documented here and deliberately not implemented; only direct HTTPS to i.buaa.edu.cn is used.",
             "idle_window": "The current upstream idle window is unknown; no time-based protection is asserted or enforced.",
-            "login": "session implements one explicit in-memory source-bound CAS attempt and one fixed HTTPS read, without persistence, refresh or retry. Its current live deployment and account identity remain unverified. Existing list/detail still require an explicit bearer token.",
-            "online_acceptance": "This adapter has not been exercised against the live campus service; its online acceptance is still unverified."
+            "login": "session implements one explicit in-memory source-bound CAS attempt and one fixed HTTPS read, without persistence, refresh or retry. Bounded live evidence exists in acceptance.json; current account identity, rights and deployment compatibility remain unverified. Existing list/detail still require an explicit bearer token.",
+            "online_acceptance": "Legacy list/session reads have bounded live evidence in acceptance.json. The 62-endpoint preview allowlist is offline only; authenticated access, account scope, remote acceptance and postconditions for those recovered endpoints remain unverified."
         }
     });
     // The run and session output contracts are published as standalone
@@ -4524,6 +4834,85 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn preview_reconstructs_query_dynamic_path_and_json_body() {
+        let query = preview(
+            r#"{"path":"/department","method":"GET","fields":[["limit",1000],["page",1]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            query["request_preview"]["url"],
+            "https://i.buaa.edu.cn/api/department?limit=1000&page=1"
+        );
+        assert_eq!(query["request_preview"]["body"], "");
+        assert_eq!(query["request_preview"]["sent"], false);
+        let detail = preview(r#"{"path":"/appeal/123","method":"GET"}"#, false).unwrap();
+        assert_eq!(detail["endpoint"], "/appeal/{}");
+        assert_eq!(detail["dynamic"], true);
+        assert_eq!(
+            detail["request_preview"]["url"],
+            "https://i.buaa.edu.cn/api/appeal/123"
+        );
+        let appraise = preview(
+            r#"{"path":"/appeal/123/appraise","method":"POST","fields":[["score",5]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(appraise["endpoint"], "/appeal/{}/appraise");
+        assert_eq!(appraise["request_preview"]["body"], r#"{"score":5}"#);
+        assert_eq!(
+            appraise["request_preview"]["body_sha256"],
+            format!("{:x}", Sha256::digest(br#"{"score":5}"#))
+        );
+    }
+
+    #[test]
+    fn preview_reconstructs_notice_annex_download_without_a_token_input() {
+        let output = preview(
+            r#"{"path":"/notice/annex/download?","method":"GET","fields":[["id","9"]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            output["request_preview"]["url"],
+            "https://i.buaa.edu.cn/api/notice/annex/download?id=9&token=%3Ccaller-supplied-token%3E"
+        );
+        assert_eq!(output["request_preview"]["sent"], false);
+        assert_eq!(output["network_requests_performed"], false);
+        assert_eq!(output["write_operations_performed"], false);
+    }
+
+    #[test]
+    fn preview_refuses_unknown_credentials_duplicates_and_unsafe_paths() {
+        for input in [
+            r#"{"path":"/not-recovered","method":"GET"}"#,
+            r#"{"path":"/department","method":"GET","fields":[["password","secret"]]}"#,
+            r#"{"path":"/department","method":"GET","fields":[["page",1],["page",2]]}"#,
+            r#"{"path":"/appeal/../x","method":"GET"}"#,
+            r#"{"path":"/appeal/123","method":"POST","fields":[["data",{"id":1}]]}"#,
+            r#"{"path":"/manager/user","method":"GET","fields":[["page",1]]}"#,
+            r#"{"path":"/notice/annex/download?","method":"GET"}"#,
+            r#"{"path":"/department?limit=1000","method":"GET","fields":[["limit",10]]}"#,
+            r#"{"path":"/mobile/types?type_mark=SQLB","method":"GET","fields":[["type_mark","TAG"]]}"#,
+            r#"{"path":"/notice/annex/download?","method":"GET","fields":[["id",true]]}"#,
+            r#"{"path":"/notice/annex/download?","method":"GET","fields":[["id",1.5]]}"#,
+            r#"{"path":"/notice/annex/download?","method":"GET","fields":[["id",0]]}"#,
+            r#"{"path":"/notice/annex/download?","method":"GET","fields":[["id",-1]]}"#,
+        ] {
+            assert!(preview(input, false).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn preview_schema_publishes_the_complete_allowlist() {
+        assert_eq!(endpoints::ENDPOINTS.len(), 62);
+        assert_eq!(
+            schema()["preview"]["endpoints"].as_array().unwrap().len(),
+            62
+        );
+    }
 
     fn response(url: &Url, body: &[u8], content_type: Option<&str>) -> Response {
         let mut headers = BTreeMap::new();

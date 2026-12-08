@@ -17,8 +17,32 @@ pub(crate) fn credential_field(name: &str) -> bool {
             | "passwd"
             | "pwd"
             | "cookie"
+            | "auth"
             | "authorization"
+            | "authentication"
+            | "proxyauthorization"
             | "cgauthorization"
+            | "xapikey"
+            | "jwt"
+            | "bearer"
+            | "ticket"
+            | "assertion"
+            | "signature"
+            | "session"
+            | "csrf"
+            | "captcha"
+            | "otp"
+            | "onetimecode"
+            | "passphrase"
+            | "setcookie"
+            | "ssotoken"
+            | "jsessionid"
+            | "execution"
+            | "cas"
+            | "xsrftoken"
+            | "sessionkey"
+            | "phpsessid"
+            | "castgc"
             | "accesstoken"
             | "refreshtoken"
             | "sessiontoken"
@@ -150,6 +174,30 @@ mod tests {
             "secretKey",
             "accessKeyId",
             "secretAccessKey",
+            "auth",
+            "authentication",
+            "proxy-authorization",
+            "x-api-key",
+            "jwt",
+            "bearer",
+            "ticket",
+            "assertion",
+            "signature",
+            "session",
+            "csrf",
+            "captcha",
+            "otp",
+            "oneTimeCode",
+            "passphrase",
+            "setCookie",
+            "ssoToken",
+            "JSESSIONID",
+            "execution",
+            "cas",
+            "XSRF-TOKEN",
+            "sessionKey",
+            "PHPSESSID",
+            "CASTGC",
         ] {
             assert!(credential_field(name), "{name}");
         }

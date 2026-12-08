@@ -101,7 +101,7 @@ cargo build --locked --offline
 | Announcements | `announcements list\|article\|document\|history`; `announcements college-source <college> [root\|notices\|public-notices]` | Selected source-bound pages and documents only. `document` may select one attachment the retained article declared and admits reviewed container shapes; byte retrieval for non-PDF targets still stops at the egress review. Broader adapters, other attachments and history remain partial. |
 | Public SPOC | `spoc surface [root\|entry]`; `spoc script`; `spoc inventory`; `spoc preview` | Sanitized public metadata, offline course-inventory intent ledger, and frontend-derived inco request previews; no authenticated course/material access and no request is sent by `inventory` or `preview`. See [`docs/SPOC.md`](docs/SPOC.md). |
 | Smart reads | `smart [--online]`; `smart session [--online]` | Existing cookie/token reads, or one explicit in-memory CAS login followed by one classrooms/library read. Classrooms and library passed live verification with owner-supplied credentials on 2026-11-06. No persistence, automatic refresh or attendance mutation. |
-| iHome appeals | `ihome list\|detail [--online]`; `ihome session [--online]` | Caller-token reads, or one explicit in-memory CAS login followed by one list page/detail. One list page returned 20 entries in live verification on 2026-11-06. No session persistence, retry or attachment fetching. |
+| iHome appeals | `ihome list\|detail [--online]`; `ihome session [--online]`; `ihome preview` | Caller-token reads, or one explicit in-memory CAS login followed by one list page/detail. One list page returned 20 entries in live verification on 2026-11-06. `preview` reconstructs 62 public-frontend request configurations offline, including notice-annex download; no session persistence, retry or attachment fetching. |
 | Course selection | `enrol [--online]` | Separate historical IEAS local list/preview and modern yjsxk existing-session selected-record read. No login, enrolment, withdrawal or authoritative postcondition. See the application boundary below. |
 | Campus drive | `drive` | Operator-observed listing, tree and page projections, a locked single-use OAuth state binding, and an offline mutation preview/commit whose receipt reports `remote_postcondition: unknown`. Arming refuses until the deployment's state handoff is confirmed; no transfer, move or delete is performed. |
 | OS lab | `os-lab read\|plan\|workflow\|validate` | Offline tunnel preview, caller-claim decision table and host-key/Git-intent validation. The pinned jump host last returned NXDOMAIN and plans report `plan_usable_as_is: false`; no connection, SSH session or Git operation is performed. |
@@ -152,6 +152,11 @@ The design credits [BUAASubnet/UBAA](docs/REFERENCES.md#buaasubnetubaa).
 stdin; `buaa schema` publishes all three contracts. Legacy list/detail accept
 a caller-supplied bearer. Their optional `token_source` remains a caller
 declaration, not proof of token acquisition or current lifetime.
+
+`ihome preview` accepts `{path, method, fields}` on stdin. The path and method
+must match the 62-entry `ihome.preview.endpoints` allowlist; `fields` is an
+ordered array of scalar pairs. It emits query/JSON bytes and credential
+placeholders only, with `sent:false` and no transport.
 
 `ihome session [--online]` requires `authorized: true`, `username`, `password`,
 the exact intent `LOGIN <username> ihome`, and a `read` object selecting

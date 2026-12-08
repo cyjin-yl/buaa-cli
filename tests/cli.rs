@@ -696,6 +696,31 @@ fn spoc_preview_cli_reconstructs_the_frontend_wrapper_without_sending() {
 }
 
 #[test]
+fn ihome_preview_cli_reconstructs_the_frontend_query_without_sending() {
+    let output = invoke(
+        &["ihome", "preview"],
+        br#"{"path":"/department","method":"GET","fields":[["limit",1000],["page",1]]}"#,
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["type"], "ihome_request_preview");
+    assert_eq!(
+        receipt["request_preview"]["url"],
+        "https://i.buaa.edu.cn/api/department?limit=1000&page=1"
+    );
+    assert_eq!(receipt["request_preview"]["sent"], false);
+    assert_eq!(receipt["network_requests_performed"], false);
+    assert_eq!(receipt["write_operations_performed"], false);
+
+    let refused = invoke(
+        &["ihome", "preview"],
+        br#"{"path":"/not-recovered","method":"GET"}"#,
+    );
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+}
+
+#[test]
 fn libbook_reserve_cli_emits_the_frontend_aes_preview() {
     let output = invoke(
         &["libbook", "reserve"],

@@ -570,12 +570,12 @@ fn online_flag(args: &[String]) -> Result<bool, CliError> {
 
 fn run_ihome(args: &[String]) -> CliResult {
     let operation = match args.first().map(String::as_str) {
-        Some(operation @ ("list" | "detail")) => operation,
+        Some(operation @ ("list" | "detail" | "preview")) => operation,
         _ => {
             return Err((
                 "unsupported",
                 3,
-                "expected ihome list, detail or session".into(),
+                "expected ihome list, detail, preview or session".into(),
             ));
         }
     };
@@ -583,8 +583,10 @@ fn run_ihome(args: &[String]) -> CliResult {
     let input = Zeroizing::new(read_input()?);
     let output = if operation == "list" {
         buaa_cli::ihome::list(&input, online)
-    } else {
+    } else if operation == "detail" {
         buaa_cli::ihome::detail(&input, online)
+    } else {
+        buaa_cli::ihome::preview(&input, online)
     }
     .map_err(service_error)?;
     emit(&output)
@@ -910,6 +912,7 @@ fn run() -> CliResult {
                 for (anchor, added) in [
                     ("recordings search", "recordings verify"),
                     ("recordings subtitles export", "recordings subtitles serve"),
+                    ("ihome list|detail [--online]", "ihome preview"),
                 ] {
                     let position = commands
                         .iter()
