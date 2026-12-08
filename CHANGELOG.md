@@ -28,11 +28,11 @@
 ## 1.2.0 — 2026-12-09
 
 - venue, libbook and SPOC: complete offline endpoint allowlists with
-  frontend-derived request previews — 34 signed venue endpoints, 52 library
+  frontend-derived request previews — 34 signed venue endpoints, 51 library
   endpoints and 371 SPOC request configurations. GET query, POST form, JSON
   and AES wrappers are reconstructed without transmitting a request.
-- libbook: slot and study-seat reservation previews, plus sign-in, leave,
-  checkout, collect and uncollect previews from their recovered call sites.
+- libbook: slot and study-seat reservation previews, plus sign-in, studySign,
+  leave, checkout, collect and uncollect previews from their recovered call sites.
 - venue: method-aware `emitAjax` signing, including `nocache` GET queries,
   dynamic paths and secret-field refusal.
 - SPOC: direct JSON and `selfRequest` form previews alongside the inco
@@ -48,9 +48,9 @@
 
 ## Unreleased
 
-- recordings: export an authorized lesson replay with a private original copy,
-  mono WAV, timed transcript, timestamped JPEGs and a stable-page PDF for an
-  explicitly selected projection stream.
+- previews: reject case-insensitive credential aliases, duplicate fields and
+  unsafe dynamic path suffixes; bind direct-preview hashes to the exact
+  ordered bytes emitted and serialize numbers like JavaScript `JSON.stringify`.
 - timetable: admit the expected identity echo in both internal-only GSMIS
   context documents. The application document is checked for
   status/MIME/non-emptiness and dropped, and `initXsxx` is consumed only by

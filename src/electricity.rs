@@ -3007,15 +3007,16 @@ mod tests {
 
     #[test]
     fn rejects_interval_floor_and_unknown_fields() {
-        let input = r#"{"operation":"balance","binding":{"building":"B","room":"101","meter_no":"M1"},"authorization_confirmed":true,"poll_interval_seconds":899}"#;
-        assert_eq!(run(input, true).unwrap_err().code, "invalid_input");
+        for interval in [0, 1, 899] {
+            let input = format!(
+                r#"{{"operation":"balance","binding":{{"building":"B","room":"101","meter_no":"M1"}},"authorization_confirmed":true,"poll_interval_seconds":{interval}}}"#
+            );
+            assert_eq!(run(&input, true).unwrap_err().code, "invalid_input");
+        }
+        let input = r#"{"operation":"balance","binding":{"building":"B","room":"101","meter_no":"M1"},"authorization_confirmed":true,"poll_interval_seconds":900}"#;
         assert!(
-            parse_input(
-                &input
-                    .replace("899", "900")
-                    .replace("\"operation\"", "\"unexpected\":true,\"operation\"")
-            )
-            .is_err()
+            parse_input(&input.replace("\"operation\"", "\"unexpected\":true,\"operation\""))
+                .is_err()
         );
     }
 

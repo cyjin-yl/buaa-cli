@@ -35,6 +35,7 @@ pub mod os_lab;
 pub mod physics;
 pub mod physics_experiment;
 pub mod physics_reference;
+mod preview;
 pub mod recordings;
 pub mod report;
 pub mod search;

@@ -53,7 +53,11 @@ printf '%s' '{"operation":"insert","sqlid":"sql-1","data":{"id":"abc"}}' \
 ```
 
 Supported operations are `insert`, `update`, `delete`, `queryOne`, `queryList`
-and `queryByPage`. The preview contains the fixed `/spocnewht/inco/ht/...`
+and `queryByPage`. Multi-member bodies require ordered `fields`; the `data`
+object compatibility form accepts at most one member. Credential-shaped names
+are refused case-insensitively. Ordered values are scalar; nested objects and
+arrays are refused rather than silently normalizing their property order.
+The preview contains the fixed `/spocnewht/inco/ht/...`
 URL, `Token`/`RoleCode` header placeholders, and the frontend's
 AES-128-CBC/ZeroPadding `{param}` body with its SHA-256. `sent`,
 `remote_request`, `network_requests_performed` and
@@ -79,5 +83,10 @@ printf '%s' '{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]
 `buaa schema` lists every endpoint under `spoc.preview.endpoints`. Direct GET
 previews build a query string, direct POST previews build JSON, and
 `selfRequest` previews build a form body. Ordered field pairs preserve the
-caller's property order. Unknown path/method pairs and credential fields are
-refused; nothing is transmitted.
+caller's property order. Direct POST `body` is the exact JSON string emitted,
+and its SHA-256 binds those bytes. Non-empty `data` objects are refused; the
+compatibility form is accepted only when empty. The recovered
+`queryZdylmInfo` endpoint requires exactly one closed `sslmid` value.
+Unknown path/method pairs, duplicate fields,
+credential-shaped names, nested objects and arrays are refused. Direct JSON
+hashes are computed from the exact ordered body emitted; nothing is transmitted.

@@ -4047,11 +4047,10 @@ end-to-end cases. The full locked offline release suite passed **1706 library
 tests plus all integration suites** (3 ignored). Actual release-binary checks
 confirmed `spoc preview` in help and schema, exact `capabilities ==
 acceptance.json`, and both preview commands reporting no network and
-`sent: false`. Strict clippy still exits 101 on 64 pre-existing diagnostics in
-unrelated modules; no diagnostic references `src/libbook.rs`, `src/spoc.rs`,
-`src/main.rs` or `tests/cli.rs`. Whole-workspace `cargo fmt --check` also
-remains red on 948 pre-existing formatting diffs; only newly added lines were
-adjusted, leaving unrelated files untouched.
+`sent: false`. At this checkpoint strict clippy still exited 101 on 64
+pre-existing diagnostics and whole-workspace `cargo fmt --check` was red on
+948 pre-existing formatting diffs. The subsequent 2026-12-09 v1.2.0 release
+gate passed both after the dedicated repair commit.
 
 ## 2026-12-08: venue signed previews and library study seats
 
@@ -4076,8 +4075,9 @@ The booking chunk's QR dialog builds one object for sign-in, leave and
 checkout: the booking `query`, the booking id and, when seat points are
 enabled, `{lat,lng,time}`. All three are AES-wrapped. Collect and uncollect
 post plain `{space_id}`. `buaa libbook preview` reproduces these five call
-sites without a transport and refuses `studySign`, whose call site is absent
-from the retained bundles.
+sites without a transport. At this checkpoint `studySign` was refused because
+its call site was absent; the 2026-12-09 release adds the recovered
+appointment-list call site.
 
 One defect was caught by the fixed vector: building the object through
 `serde_json::Map` sorted the keys and produced a different ciphertext than the
@@ -4087,7 +4087,7 @@ browser. The preview now assembles the object in the browser's property order.
 
 All 249 JS chunks referenced by the public app were retrieved with GET and
 retained privately; their receipt records the exact bytes. Across those
-chunks, 52 unique wrapped endpoints were recovered and compiled into the
+chunks, 51 unique wrapped endpoints were recovered and compiled into the
 `libbook.preview` allowlist. `operation:"endpoint"` accepts ordered field
 pairs, preserves the browser's property order, and chooses AES or plain JSON
 from the recovered wrapper. No request is sent. The 30 libbook library cases

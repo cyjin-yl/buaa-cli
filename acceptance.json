@@ -275,7 +275,7 @@
       "id": "spoc",
       "title": "SPOC materials/video/PPT/subtitles",
       "status": "partial-live-verified",
-      "acceptance": "Sanitized public-surface metadata for the SPOC origin, typed course-inventory intents admitted into a caller-owned idempotency ledger, and generic inco dynamic-form request previews reconstructed from the public app; never fabricate attendance or course completion, and never claim an authorised inventory the sources do not establish.",
+      "acceptance": "Sanitized public-surface metadata for the SPOC origin, typed course-inventory intents admitted into a caller-owned idempotency ledger, and generic inco plus direct/selfRequest endpoint previews reconstructed from the public app; never fabricate attendance or course completion, and never claim an authorised inventory the sources do not establish.",
       "sources": [
         "https://github.com/peter-erer/buaa-spoc-helper",
         "https://github.com/aleafofwutong/BBUAA",
@@ -285,12 +285,17 @@
       "blocker": "Governed public entry and source-bound JavaScript observation are verified, including one private immutable app bundle and offline metadata reuse. The retained app establishes the generic incoRequest AES-128-CBC/ZeroPadding wrapper and operation paths, now reproduced by spoc preview without transmission. This is public contract evidence, not an authenticated service. A verified current course/session/material read contract, the specific inventory sqlid and field meanings, accessible authorized course inventory and private credential delivery are still required. The 2026-12-08 authorized browser observation stopped at the SSO CAPTCHA after one submission and made no second attempt; no authenticated inventory XHR or write was captured.",
       "blocker_issue": "https://github.com/cyjin-yl/buaa-cli/issues/42",
       "evidence": {
-"direct_preview_2026_12_08": {
-          "command": "buaa spoc preview with path, method and ordered fields",
-          "implemented": "The retained app bundle yields 371 unique request configurations: 359 direct JSON requests, 5 selfRequest forms and 7 inco wrappers. The schema enumerates all of them; direct GET builds a query, direct POST builds JSON, and selfRequest builds a form. Unknown path/method pairs and credential fields are refused.",
-          "boundary": "No transport is opened. The specific inventory sqlid, authenticated session and remote postcondition remain unverified."
+        "release_review_2026_12_09": {
+          "command": "buaa spoc preview; buaa schema",
+          "implemented": "Ordered scalar fields preserve caller order for inco and direct previews; multi-member inco data objects require fields, direct previews accept only empty data objects, and both forms enforce 32 fields. Duplicate and case-insensitive credential-shaped names are refused. Direct POST body is the exact ordered JSON string and its hash binds those bytes; queryZdylmInfo requires one closed sslmid value. Both outputs declare remote_postcondition unknown.",
+          "verification": "Focused SPOC library tests passed 17/17 after the final source edit; native schema/output and hash checks are part of the v1.2.0 release gate."
         },
-                "inco_preview_2026_12_08": {
+        "direct_preview_2026_12_08": {
+          "command": "buaa spoc preview with path, method and ordered fields",
+          "implemented": "The retained app bundle yields 371 unique request configurations: 359 direct JSON requests, 5 selfRequest forms and 7 inco wrappers. The schema enumerates all of them; direct GET builds a query, direct POST builds JSON, and selfRequest builds a form. Ordered scalar fields preserve caller order, duplicate and case-insensitive credential-shaped names are refused, non-empty data objects are refused, and direct body hashes bind the exact ordered bytes actually emitted.",
+          "boundary": "No transport is opened. Nested object/array field values are refused rather than silently reordered. The specific inventory sqlid, authenticated session and remote postcondition remain unverified."
+        },
+        "inco_preview_2026_12_08": {
           "command": "buaa spoc preview",
           "implemented": "Reconstructs the public app's generic incoRequest wrapper for insert, update, delete, queryOne, queryList and queryByPage. The receipt contains the fixed /spocnewht/inco/ht/... URL, Token and RoleCode placeholders, AES-128-CBC/ZeroPadding {param} body, body SHA-256 and sent false. An independent OpenSSL ZeroPadding vector guards the ciphertext.",
           "boundary": "No credential is accepted and no transport is opened. The specific inventory sqlid, field meanings, authorization and remote postcondition remain unverified; the authorized browser observation stopped at the SSO CAPTCHA after one submission and captured no authenticated inventory XHR or write."
@@ -754,6 +759,11 @@
       "summary": "Seminar-room venue/sites/slots/orders (cgyy)",
       "acceptance": "Read venues and sites, personal order pages, daily slot availability and code tables over governed HTTPS with a caller-supplied session, and admit typed reserve/cancel intents into a caller-owned idempotency ledger with signed frontend form previews that are never transmitted.",
       "evidence": {
+        "release_review_2026_12_09": {
+          "command": "buaa venue preview; buaa venue reserve|cancel; buaa schema",
+          "implemented": "Dynamic path suffixes accept one closed segment including dotted keys, form field names are URI-component encoded, non-empty data objects and duplicate/case-insensitive credential-shaped names are refused, numbers use JavaScript JSON.stringify spelling, reservation intents reject read-only payload members, week_start_date participates in the v2 idempotency key, and reservation schemas mirror runtime null semantics.",
+          "verification": "Focused venue library tests passed 24/24 after the final source edit; native schema and dynamic-path checks are part of the v1.2.0 release gate."
+        },
         "signed_preview_2026_12_08": {
           "command": "buaa venue reserve|cancel; buaa venue preview",
           "implemented": "Reserve and cancel receipts include the public emitAjax form preview: app-key, timestamp, MD5 sign, urlencoded body and sent false. preview covers all 34 recovered emitAjax endpoints, including GET nocache queries, POST forms and dynamic paths, and refuses secret fields.",
@@ -761,8 +771,8 @@
         },
         "reservation_intent_2026_12_02": {
           "command": "buaa venue reserve|cancel",
-          "implemented": "Validates a typed reservation intent (venue_site_id, date, HH:MM slot bounds, reservation_id for a cancel), derives a 64-hex idempotency key over exactly those fields, and admits it into a caller-owned ledger. A repeated key is refused unless reconfirm is true. Read operations refuse slot bounds, so the read contract is unchanged.",
-          "boundary": "No source establishes a venue reservation endpoint, request body or postcondition, so nothing is transmitted: the receipt reports remote_request false, network_requests_performed false, write_operations_performed false, remote_postcondition unknown and required_gate live_venue_session_token_and_slot_recheck. --online changes nothing."
+          "implemented": "Validates a typed reservation intent (venue_site_id, date, HH:MM slot bounds, space_id, time_id, optional week_start_date and reservation_id for a cancel), rejects read-only/credential payload members, derives a 64-hex venue-reservation-v2 idempotency key over exactly those fields, and admits it into a caller-owned ledger. A repeated key is refused unless reconfirm is true. Read operations refuse slot bounds, so the read contract is unchanged.",
+          "boundary": "The public frontend establishes the reservation endpoint and signed form shape, but no authorized remote acceptance or postcondition is verified, so nothing is transmitted: the receipt reports remote_request false, network_requests_performed false, write_operations_performed false, remote_postcondition unknown and required_gate live_venue_session_token_and_slot_recheck. --online changes nothing."
         },
         "live_protocol_2026_11_20": "The native CLI returned venue, order and code-table data. After admitting date-keyed room arrays and removing the issued day token, the native day read returned seven time slots and twelve room rows with the token absent from output."
       }
@@ -772,8 +782,13 @@
       "title": "Library seat availability and bookings",
       "status": "partial-live-verified",
       "summary": "Library seat browse/bookings (booking.lib)",
-      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed slot and study-seat reserve/cancel intents into a caller-owned idempotency ledger with frontend-derived AES request previews that are never transmitted. Sign-in, leave, checkout, collect and uncollect have offline previews from their recovered call sites. All 52 wrapped public-app endpoints are enumerated in the schema and admitted through an ordered-field offline preview allowlist.",
+      "acceptance": "Read library and floor availability, areas, area booking times, seats and personal bookings over governed HTTPS with a caller-supplied token, and admit typed slot and study-seat reserve/cancel intents into a caller-owned idempotency ledger with frontend-derived AES request previews that are never transmitted. Sign-in, studySign, leave, checkout, collect and uncollect have offline previews from their recovered call sites. All 51 wrapped public-app endpoints are enumerated in the schema and admitted through an ordered-field offline preview allowlist.",
       "evidence": {
+        "release_review_2026_12_09": {
+          "command": "buaa libbook preview; buaa libbook reserve|cancel; buaa schema",
+          "implemented": "The named studySign action is reconstructed from the recovered appointment-list call site, the allowlist contains 51 unique wrapped endpoints, ordered scalar fields preserve AES plaintext order, operation-irrelevant members/credentials/duplicates are refused, AES and typed action numbers use JavaScript JSON.stringify spelling, study intents reject slot fields and cancel dates, and reservation schemas mirror runtime slot/study reserve/cancel shapes.",
+          "verification": "Focused libbook library tests passed 30/30 after the final source edit; native schema and studySign checks are part of the v1.2.0 release gate."
+        },
         "reservation_intent_2026_12_02": {
           "command": "buaa libbook reserve|cancel",
           "implemented": "Validates a typed seat-reservation intent (area_id, day, HH:MM slot bounds, seat_id for both operations, and reservation_id for cancel), derives a 64-hex idempotency key, and admits it into a caller-owned ledger with duplicate refusal unless reconfirmed. The receipt includes a frontend-derived request_preview with method, URL, header placeholders, body, body SHA-256 and sent false. The five read operations are untouched.",
@@ -958,6 +973,11 @@
       "status": "partial-offline",
       "acceptance": "Authorized meter balance and cached threshold transitions; polling at least 15 minutes.",
       "evidence": {
+        "release_review_2026_12_09": {
+          "command": "buaa electricity with poll_interval_seconds 0, 1 and 899",
+          "implemented": "The polling floor is consistently enforced at 900 seconds; zero, one and 899 are rejected as invalid_input before any state change.",
+          "verification": "The focused electricity boundary test passed after the final source edit; native CLI checks are part of the v1.2.0 release gate."
+        },
         "candidate_offline": "Three synthetic integration cases and a separate native consumer exercised literal identifier and numeric-history source types; scoped source review found no new concrete issue.",
         "remaining": "No current authorized meter, threshold transition, background observation or online service contract was verified.",
         "offline_observation_2026_10_31": {

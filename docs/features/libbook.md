@@ -62,6 +62,7 @@ printf '%s' '{"operation":"signin","id":"B1","query":"q"}' | buaa libbook previe
 | Operation | Endpoint | Body |
 | --- | --- | --- |
 | `signin` | `/v4/space/signin` | AES `{query?,id,points?}` |
+| `studySign` | `/v4/space/studySign` | AES `{seat_id,points?}` |
 | `leave` | `/v4/space/leave` | AES `{query?,id,points?}` |
 | `checkout` | `/v4/space/checkout` | AES `{query?,id,points?}` |
 | `collect` | `/v4/member/collectseat` | plain `{space_id}` |
@@ -70,14 +71,15 @@ printf '%s' '{"operation":"signin","id":"B1","query":"q"}' | buaa libbook previe
 The three occupancy actions share one call site: the QR dialog posts the
 booking's `query`, the booking id and, when the deployment requires seat
 points, `{lat,lng,time}`. The object keeps the browser's property order before
-encryption. `studySign` has no recovered call site, so it is refused.
+encryption. `studySign` uses the recovered appointment-list call site.
 
 ## Full frontend endpoint allowlist
 
-The complete retained public app contains 52 uniquely wrapped endpoints. The
+The complete retained public app contains 51 uniquely wrapped endpoints. The
 CLI enumerates them in `buaa schema` under `libbook.preview.endpoints` and
 admits previews only for that allowlist. Use ordered field pairs so the
-plaintext and AES body preserve the browser's insertion order:
+AES plaintext preserves the browser's insertion order; plain JSON output is
+normalized:
 
 ```sh
 printf '%s' '{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["seat_id","S-9"],["wait_id","W-1"]]}' \
@@ -85,5 +87,7 @@ printf '%s' '{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["se
 ```
 
 The endpoint id, method and encryption flag come from the recovered wrapper.
-Unknown endpoints, empty field lists, object fields and credentials are
-refused. All previews are offline, with `sent:false`.
+Unknown endpoints, empty field lists, object-form fields, nested object/array
+values and credentials are refused. All previews are offline, with `sent:false`.
+JavaScript-compatible number spelling applies to AES plaintext and typed
+action bodies; plain endpoint JSON is normalized by `serde_json`.

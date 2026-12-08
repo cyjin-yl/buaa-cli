@@ -55,6 +55,11 @@ intent. The caller owns ledger persistence.
 previews append `nocache=<timestamp>` and sign the query string; POST previews
 sign the form body. Dynamic paths such as `/api/orders/code/<id>` and
 `/delFile/<id>` are admitted by their recovered prefix. Use ordered `fields`
-when the form's property order matters. Secret fields (`paySecret`, card
-number, access token, password) are refused. No request is sent; remote
-acceptance and postconditions remain unverified.
+when the form's property order matters. Field names are form-encoded and
+duplicates are refused; non-empty `data` objects are refused so duplicate keys
+cannot collapse before admission. Credential-shaped names are refused case-insensitively
+(`paySecret`, card number, access token, password, cookie and aliases). Dynamic
+suffixes accept one closed path segment, including dotted keys, but traversal,
+encoded dots and extra segments are refused. Reservation intents reject
+read-only payload members and include `week_start_date` in their idempotency
+key. No request is sent; remote acceptance and postconditions remain unverified.

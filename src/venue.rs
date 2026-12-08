@@ -2,6 +2,7 @@
 //! HTTPS GETs with a caller-supplied token and no login, persistence or
 //! refresh. Reserve/cancel and the other recovered write paths emit the
 //! public app's signed form preview and are never transmitted.
+use crate::preview::{credential_field, js_number};
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
@@ -799,10 +800,10 @@ impl VenueClient {
 
 // ------------------------------------------------------- reservation intents
 //
-// No source establishes a seminar-room reservation endpoint, request body or
-// postcondition, so a write is never transmitted. The intent is admitted into
-// a caller-owned idempotency ledger instead, exactly like the enrol, physics
-// and contribution commit contracts.
+// The public frontend establishes the reservation endpoint and signed form
+// shape, but no authorized remote acceptance or postcondition is verified, so
+// a write is never transmitted. The intent is admitted into a caller-owned
+// idempotency ledger instead.
 
 const MAX_LEDGER: usize = 1024;
 const MAX_IDENTITY: usize = 200;
@@ -887,7 +888,7 @@ fn intent_key(input: &IntentInput, start: &str, end: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for part in [
-        b"venue-reservation-v1".as_slice(),
+        b"venue-reservation-v2".as_slice(),
         input.operation.name().as_bytes(),
         input
             .payload
@@ -900,6 +901,12 @@ fn intent_key(input: &IntentInput, start: &str, end: &str) -> String {
         end.as_bytes(),
         input.payload.space_id.as_deref().unwrap_or("").as_bytes(),
         input.payload.time_id.as_deref().unwrap_or("").as_bytes(),
+        input
+            .payload
+            .week_start_date
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes(),
         input.reservation_id.as_deref().unwrap_or("").as_bytes(),
     ] {
         hasher.update((part.len() as u64).to_be_bytes());
@@ -962,7 +969,7 @@ fn signed_preview(path: &str, method: &str, fields: &[(&str, String)], timestamp
         if !encoded.is_empty() {
             encoded.push('&');
         }
-        encoded.push_str(key);
+        encoded.push_str(&encode_uri_component(key));
         encoded.push('=');
         encoded.push_str(&encode_uri_component(value));
         if !value.is_empty() {
@@ -1013,7 +1020,9 @@ fn reservation_request_preview(request: &IntentInput, timestamp: &str) -> Result
             let mut fields = vec![
                 (
                     "venueSiteId",
-                    request.payload.venue_site_id.unwrap_or(0).to_string(),
+                    js_number(&serde_json::Number::from(
+                        request.payload.venue_site_id.unwrap_or(0),
+                    )),
                 ),
                 (
                     "reservationDate",
@@ -1049,6 +1058,13 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     let mut deserializer = serde_json::Deserializer::from_str(input);
     let request: IntentInput = object(&mut deserializer).map_err(|_| invalid_intent())?;
     deserializer.end().map_err(|_| invalid_intent())?;
+    if request.payload.session.is_some()
+        || request.payload.page.is_some()
+        || request.payload.size.is_some()
+        || request.payload.code_key.is_some()
+    {
+        return Err(invalid_intent());
+    }
     request.payload.validate().map_err(|_| invalid_intent())?;
     // A reserve needs the slot it would take; a cancel needs the reservation
     // it would release and must not carry slot fields of its own.
@@ -1196,7 +1212,16 @@ fn endpoint_method(path: &str) -> Option<&'static str> {
     }
     for (candidate, method, dynamic) in RECOVERED_ENDPOINTS {
         if *dynamic && path.starts_with(candidate) && path.len() > candidate.len() {
-            return Some(method);
+            let suffix = &path[candidate.len()..];
+            if !suffix.contains('/')
+                && suffix != "."
+                && suffix != ".."
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                return Some(method);
+            }
         }
     }
     None
@@ -1240,21 +1265,16 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
     }
     let timestamp = preview_timestamp(request.timestamp.as_deref())?;
     let mut fields = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
     let input_fields = match request.fields {
         Some(fields) => fields,
-        None => request.data.into_iter().collect(),
+        None if request.data.is_empty() => Vec::new(),
+        None => return Err(invalid_intent()),
     };
     for (key, value) in input_fields {
-        if [
-            "paySecret",
-            "password",
-            "access_token",
-            "cgAuthorization",
-            "cardNo",
-            "pwd",
-            "secret",
-        ]
-        .contains(&key.as_str())
+        if credential_field(&key)
+            || !names.insert(key.clone())
+            || key.is_empty()
             || key.chars().any(char::is_control)
             || key.chars().count() > MAX_IDENTITY
         {
@@ -1267,7 +1287,7 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
             {
                 text
             }
-            Value::Number(number) => number.to_string(),
+            Value::Number(number) => js_number(&number),
             Value::Bool(flag) => flag.to_string(),
             _ => return Err(invalid_intent()),
         };
@@ -1334,7 +1354,19 @@ pub fn schema() -> Value {
                     "reservation_id":{"type":["string","null"]},
                     "preview_timestamp":{"type":["string","null"],"pattern":"^[0-9]{1,16}$"},
                     "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
-                    "reconfirm":{"type":"boolean"}}},
+                    "reconfirm":{"type":"boolean"}},
+                "allOf":[
+                    {"if":{"properties":{"operation":{"const":"reserve"}}},"then":{
+                        "properties":{"reservation_id":{"type":"null"},"payload":{
+                            "required":["start","end","space_id","time_id"],
+                            "properties":{"start":{"type":"string"},"end":{"type":"string"},
+                                "space_id":{"type":"string"},"time_id":{"type":"string"}}}}}},
+                    {"if":{"properties":{"operation":{"const":"cancel"}}},"then":{
+                        "required":["reservation_id"],
+                        "properties":{"reservation_id":{"type":"string","minLength":1},
+                            "payload":{"properties":{"start":{"type":"null"},"end":{"type":"null"},
+                                "space_id":{"type":"null"},"time_id":{"type":"null"}}}}}}
+                ]},
             "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","request_preview"],
                 "properties":{"type":{"const":"venue_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
                     "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -1739,6 +1771,12 @@ mod tests {
         )
         .unwrap();
         assert_ne!(other["idempotency_key"], key);
+        let other_week = reservation(
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34","week_start_date":"2026-11-30"}}"#,
+            false,
+        )
+        .unwrap();
+        assert_ne!(other_week["idempotency_key"], key);
 
         // A duplicate is refused unless reconfirmed.
         let replay = json!({"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34"},"previous_ledger":[key.clone()]});
@@ -1763,12 +1801,18 @@ mod tests {
         );
         assert_eq!(cancel["request_preview"]["body"], "orderDetailIds=r1");
         assert_eq!(cancel["request_preview"]["sent"], false);
+        let null_cancel = reservation(
+            r#"{"operation":"cancel","reservation_id":"r1","payload":{"venue_site_id":7,"date":"2026-12-02","start":null,"end":null,"space_id":null,"time_id":null}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(null_cancel["idempotency_key"], cancel["idempotency_key"]);
     }
 
     #[test]
     fn venue_preview_signs_recovered_writes_and_refuses_secrets() {
         let pay = preview(
-            r#"{"path":"/api/venue/finances/order/pay","timestamp":"1700000000123","data":{"venueTradeNo":"T1","payType":1,"isApp":0}}"#,
+            r#"{"path":"/api/venue/finances/order/pay","timestamp":"1700000000123","fields":[["isApp",0],["payType",1],["venueTradeNo","T1"]]}"#,
             false,
         )
         .unwrap();
@@ -1788,7 +1832,7 @@ mod tests {
         );
         assert!(
             preview(
-                r#"{"path":"/api/venue/finances/order/pay","data":{"paySecret":"secret"}}"#,
+                r#"{"path":"/api/venue/finances/order/pay","fields":[["paySecret","secret"]]}"#,
                 false,
             )
             .is_err()
@@ -1828,6 +1872,72 @@ mod tests {
             delete["request_preview"]["headers"]["sign"],
             "b49517f1bcdf69242f1a61cf2912809b"
         );
+        assert!(
+            preview(
+                r#"{"path":"/api/venue/finances/order/pay","fields":[["Password","secret"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"path":"/api/venue/prints","fields":[["sourceId","1"],["sourceId","2"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"path":"/api/orders/../../sys/login","fields":[]}"#,
+                false,
+            )
+            .is_err()
+        );
+        for path in [
+            "/api/orders/code/../x",
+            "/api/sys_sets/key/..",
+            "/api/orders/code/%2e%2e",
+            "/api/orders/code/a/b",
+            "/delFile/a%2Fb",
+        ] {
+            assert!(
+                preview(&format!(r#"{{"path":"{path}","fields":[]}}"#), false).is_err(),
+                "{path}"
+            );
+        }
+        assert!(
+            preview(
+                r#"{"path":"/api/sys_sets/key/front.website.name","fields":[]}"#,
+                false,
+            )
+            .is_ok()
+        );
+        assert!(
+            preview(
+                r#"{"path":"/api/venue/prints","data":{"sourceId":"1"}}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"path":"/api/venue/finances/order/pay","fields":[["Access_Token","secret"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        let encoded = preview(
+            r#"{"path":"/api/venue/prints","timestamp":"1700000000123","fields":[["a&b","1"]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(encoded["request_preview"]["body"], "a%26b=1");
+        let numeric = preview(
+            r#"{"path":"/api/venue/prints","timestamp":"1700000000123","fields":[["sourceId",1.0]]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(numeric["request_preview"]["body"], "sourceId=1");
     }
 
     #[test]
@@ -1845,6 +1955,11 @@ mod tests {
             r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30"},"previous_ledger":["short"]}"#,
             // A read operation must never accept slot bounds.
             r#"{"operation":"day","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00"}}"#,
+            // Reservation intents never accept read-only or credential fields.
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34","session":{"access_token":"secret"}}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34","page":1}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34","size":10}}"#,
+            r#"{"operation":"reserve","payload":{"venue_site_id":7,"date":"2026-12-02","start":"09:00","end":"10:30","space_id":"12","time_id":"34","code_key":"secret"}}"#,
         ] {
             let outcome = reservation(input, false);
             assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");

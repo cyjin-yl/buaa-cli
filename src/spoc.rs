@@ -19,6 +19,7 @@ use crate::net::{
     ArchiveClient, CacheMode, Error, Response, SPOC_ENTRY_URL, SPOC_ROOT_URL,
     spoc_script_url_allowed,
 };
+use crate::preview::{credential_field, js_number, scalar_json};
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -672,6 +673,8 @@ struct IncoPreviewInput {
     sqlid: String,
     #[serde(default)]
     data: serde_json::Map<String, Value>,
+    #[serde(default)]
+    fields: Option<Vec<(String, Value)>>,
 }
 
 fn inco_operation_path(operation: &str) -> Option<&'static str> {
@@ -773,7 +776,7 @@ fn ordered_object(fields: &[(String, Value)]) -> Result<String, Error> {
         }
         object.push_str(&serde_json::to_string(key).map_err(|_| invalid_inventory())?);
         object.push(':');
-        object.push_str(&serde_json::to_string(value).map_err(|_| invalid_inventory())?);
+        object.push_str(&scalar_json(value).ok_or_else(invalid_inventory)?);
     }
     object.push('}');
     Ok(object)
@@ -783,7 +786,7 @@ fn scalar_wire(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
+        Value::Number(number) => Some(js_number(number)),
         Value::Bool(flag) => Some(flag.to_string()),
         _ => None,
     }
@@ -821,23 +824,19 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
     }
     let fields = match request.fields {
         Some(fields) => fields,
-        None => request.data.into_iter().collect(),
+        None if request.data.is_empty() => Vec::new(),
+        None => {
+            return Err(Error::new(
+                "invalid_input",
+                "direct previews require ordered fields; data objects are accepted only when empty",
+            ));
+        }
     };
     let mut validated = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
     for (key, value) in fields {
-        if [
-            "password",
-            "pwd",
-            "token",
-            "access_token",
-            "paySecret",
-            "cardNo",
-            "secret",
-            "code",
-            "verificationCode",
-            "smscode",
-        ]
-        .contains(&key.as_str())
+        if credential_field(&key)
+            || !names.insert(key.clone())
             || key.is_empty()
             || key.chars().count() > MAX_INVENTORY_IDENTITY
             || key.chars().any(char::is_control)
@@ -880,26 +879,47 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             "form",
         )
     } else if method == "GET" {
-        let mut query = String::new();
-        for (key, value) in &validated {
-            let Some(text) = scalar_wire(value) else {
-                continue;
-            };
-            if !query.is_empty() {
-                query.push('&');
+        let url = if request.path == "/kczxdhl/queryZdylmInfo?sslmid=" {
+            if validated.len() != 1 || validated[0].0 != "sslmid" {
+                return Err(invalid_inventory());
             }
-            query.push_str(&urlencode(key));
-            query.push('=');
-            query.push_str(&urlencode(&text));
-        }
-        let separator = if request.path.contains('?') { '&' } else { '?' };
-        let url = if query.is_empty() {
-            format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path)
-        } else {
+            let Some(text) = scalar_wire(&validated[0].1) else {
+                return Err(invalid_inventory());
+            };
+            if text.is_empty()
+                || text.chars().count() > 2000
+                || !text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                return Err(invalid_inventory());
+            }
             format!(
-                "https://spoc.buaa.edu.cn/spocnewht{}{separator}{query}",
-                request.path
+                "https://spoc.buaa.edu.cn/spocnewht/kczxdhl/queryZdylmInfo?sslmid={}",
+                urlencode(&text)
             )
+        } else {
+            let mut query = String::new();
+            for (key, value) in &validated {
+                let Some(text) = scalar_wire(value) else {
+                    continue;
+                };
+                if !query.is_empty() {
+                    query.push('&');
+                }
+                query.push_str(&urlencode(key));
+                query.push('=');
+                query.push_str(&urlencode(&text));
+            }
+            let separator = if request.path.contains('?') { '&' } else { '?' };
+            if query.is_empty() {
+                format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path)
+            } else {
+                format!(
+                    "https://spoc.buaa.edu.cn/spocnewht{}{separator}{query}",
+                    request.path
+                )
+            }
         };
         headers["Content-Type"] = json!("application/x-www-form-urlencoded");
         (url, String::new(), "query")
@@ -912,7 +932,7 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             "json",
         )
     };
-    let bytes = body.as_bytes();
+    let body_sha256 = format!("{:x}", Sha256::digest(body.as_bytes()));
     Ok(json!({
         "schema_version": 1,
         "type": "spoc_direct_request_preview",
@@ -923,10 +943,8 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             "method": method,
             "url": url,
             "headers": headers,
-            "body": if content_type == "json" {
-                serde_json::from_str(&body).map_err(|_| invalid_inventory())?
-            } else { json!(body) },
-            "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+            "body": body,
+            "body_sha256": body_sha256,
             "body_kind": content_type,
             "sent": false,
         },
@@ -971,15 +989,46 @@ fn inco_preview(input: &str) -> Result<Value, Error> {
     {
         return Err(invalid_inventory());
     }
+    if request.fields.is_some() && !request.data.is_empty() {
+        return Err(invalid_inventory());
+    }
+    if request.fields.is_none() && request.data.len() > 1 {
+        return Err(Error::new(
+            "invalid_input",
+            "multi-field inco previews require ordered fields; data objects are accepted only with one member",
+        ));
+    }
+    let fields = match request.fields {
+        Some(fields) => fields,
+        None => request.data.into_iter().collect(),
+    };
+    if fields.len() > 32 {
+        return Err(invalid_inventory());
+    }
+    let mut names = std::collections::BTreeSet::new();
     let mut plain = format!(
         "{{\"sqlid\":{}",
         serde_json::to_string(&request.sqlid).unwrap()
     );
-    for (key, value) in request.data {
+    for (key, value) in fields {
+        if credential_field(&key)
+            || !names.insert(key.clone())
+            || key.is_empty()
+            || key.chars().count() > MAX_INVENTORY_IDENTITY
+            || key.chars().any(char::is_control)
+            || scalar_json(&value).is_none()
+        {
+            return Err(invalid_inventory());
+        }
+        if let Value::String(text) = &value
+            && (text.chars().count() > 2000 || text.chars().any(char::is_control))
+        {
+            return Err(invalid_inventory());
+        }
         plain.push(',');
         plain.push_str(&serde_json::to_string(&key).unwrap());
         plain.push(':');
-        plain.push_str(&serde_json::to_string(&value).unwrap());
+        plain.push_str(&scalar_json(&value).ok_or_else(invalid_inventory)?);
     }
     plain.push('}');
     let body = json!({"param": inco_aes_param(plain.as_bytes())?});
@@ -1011,6 +1060,7 @@ fn inco_preview(input: &str) -> Result<Value, Error> {
         "remote_request": false,
         "network_requests_performed": false,
         "write_operations_performed": false,
+        "remote_postcondition": "unknown",
         "evidence_basis": "public_frontend_request_wrapper_reconstruction",
         "not_claimed": ["remote_success", "remote_postcondition", "authorized_session"],
     }))
@@ -1225,23 +1275,24 @@ pub fn schema() -> Value {
                 "properties":{
                     "operation":{"enum":["insert","update","delete","queryOne","queryList","queryByPage"]},
                     "sqlid":{"type":"string","minLength":1,"maxLength":MAX_INVENTORY_IDENTITY},
-                    "data":{"type":"object","additionalProperties":true,"default":{}}
+                    "data":{"type":"object","additionalProperties":true,"default":{},"description":"Single-member compatibility form; multi-member input requires ordered fields."},
+                    "fields":{"type":["array","null"],"maxItems":32,"items":{"type":"array","minItems":2,"maxItems":2}}
                 }
             },
             "direct_input": {
                 "type":"object","additionalProperties":false,"required":["path","method"],
                 "description":"Reconstruct a direct JSON or selfRequest form endpoint. No credential is accepted and no request is sent.",
                 "properties":{
-                    "path":{"type":"string"},"method":{"enum":["GET","POST"]},
-                    "fields":{"type":"array","maxItems":32,"items":{"type":"array","minItems":2,"maxItems":2}},
-                    "data":{"type":"object","additionalProperties":true,"default":{}}
+                    "path":{"type":"string"},"method":{"type":"string","pattern":"^([Gg][Ee][Tt]|[Pp][Oo][Ss][Tt])$"},
+                    "fields":{"type":["array","null"],"maxItems":32,"items":{"type":"array","minItems":2,"maxItems":2}},
+                    "data":{"type":"object","additionalProperties":true,"maxProperties":0,"default":{}}
                 }
             },
             "endpoints":endpoint_table::ENDPOINTS.iter().map(|(path,method,wrapper)| json!({"path":path,"method":method,"wrapper":match *wrapper {0=>"direct",1=>"selfRequest",_=>"inco"}})).collect::<Vec<_>>(),
             "output": {
                 "$schema":"https://json-schema.org/draft/2020-12/schema",
                 "type":"object","additionalProperties":false,
-                "required":["schema_version","type","operation","sqlid","request_preview","remote_request","network_requests_performed","write_operations_performed","evidence_basis","not_claimed"],
+                "required":["schema_version","type","operation","sqlid","request_preview","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","not_claimed"],
                 "properties":{
                     "schema_version":{"const":1},"type":{"const":"spoc_inco_request_preview"},
                     "operation":{"enum":["insert","update","delete","queryOne","queryList","queryByPage"]},
@@ -1254,7 +1305,28 @@ pub fn schema() -> Value {
                             "encryption":{"type":"object"},"sent":{"const":false}}},
                     "remote_request":{"const":false},"network_requests_performed":{"const":false},
                     "write_operations_performed":{"const":false},
+                    "remote_postcondition":{"const":"unknown"},
                     "evidence_basis":{"const":"public_frontend_request_wrapper_reconstruction"},
+                    "not_claimed":{"type":"array","items":{"type":"string"}}
+                }
+            },
+            "direct_output": {
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object","additionalProperties":false,
+                "required":["schema_version","type","path","method","wrapper","request_preview","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","not_claimed"],
+                "properties":{
+                    "schema_version":{"const":1},"type":{"const":"spoc_direct_request_preview"},
+                    "path":{"type":"string"},"method":{"enum":["GET","POST"]},
+                    "wrapper":{"enum":["direct","selfRequest"]},
+                    "request_preview":{"type":"object","additionalProperties":false,
+                        "required":["method","url","headers","body","body_sha256","body_kind","sent"],
+                        "properties":{"method":{"enum":["GET","POST"]},"url":{"type":"string"},
+                            "headers":{"type":"object"},"body":{"type":"string"},
+                            "body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                            "body_kind":{"enum":["json","form","query"]},"sent":{"const":false}}},
+                    "remote_request":{"const":false},"network_requests_performed":{"const":false},
+                    "write_operations_performed":{"const":false},"remote_postcondition":{"const":"unknown"},
+                    "evidence_basis":{"const":"public_frontend_request_config_reconstruction"},
                     "not_claimed":{"type":"array","items":{"type":"string"}}
                 }
             },
@@ -1293,6 +1365,31 @@ mod tests {
         assert_eq!(output["request_preview"]["sent"], false);
         assert_eq!(output["network_requests_performed"], false);
         assert_eq!(output["write_operations_performed"], false);
+        let ordered =
+            preview(r#"{"operation":"insert","sqlid":"sql-1","fields":[["a",1],["b","x"]]}"#)
+                .unwrap();
+        assert_eq!(
+            ordered["request_preview"]["body"]["param"],
+            [
+                "fL51", "kt6V", "IqnX", "nqqE", "zcyK", "PSkV", "PahH", "MHHR", "FLUi", "Yi8a",
+                "7HE="
+            ]
+            .concat()
+        );
+        assert!(
+            preview(r#"{"operation":"insert","sqlid":"sql-1","data":{"a":1,"b":"x"}}"#,).is_err()
+        );
+        assert!(
+            preview(r#"{"operation":"insert","sqlid":"sql-1","fields":[["Password","secret"]]}"#,)
+                .is_err()
+        );
+        let fields = (0..33)
+            .map(|index| json!([format!("k{index}"), index]))
+            .collect::<Vec<_>>();
+        assert!(
+            preview(&json!({"operation":"insert","sqlid":"sql-1","fields":fields}).to_string())
+                .is_err()
+        );
     }
 
     #[test]
@@ -1312,8 +1409,28 @@ mod tests {
         let post = preview(r#"{"path":"/sys/logout","method":"POST","fields":[]}"#).unwrap();
         assert_eq!(post["type"], "spoc_direct_request_preview");
         assert_eq!(post["wrapper"], "direct");
-        assert_eq!(post["request_preview"]["body"], json!({}));
+        assert_eq!(post["request_preview"]["body"], "{}");
         assert_eq!(post["request_preview"]["sent"], false);
+        let multi =
+            preview(r#"{"path":"/sys/logout","method":"POST","fields":[["b",2],["a",1.0]]}"#)
+                .unwrap();
+        assert_eq!(multi["request_preview"]["body"], r#"{"b":2,"a":1}"#);
+        let emitted = multi["request_preview"]["body"]
+            .as_str()
+            .unwrap()
+            .as_bytes();
+        assert_eq!(
+            multi["request_preview"]["body_sha256"],
+            format!("{:x}", Sha256::digest(emitted))
+        );
+        let large = preview(
+            r#"{"path":"/sys/logout","method":"POST","fields":[["n",18446744073709551615]]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            large["request_preview"]["body"],
+            r#"{"n":18446744073709552000}"#
+        );
         let get =
             preview(r#"{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]]}"#)
                 .unwrap();
@@ -1328,9 +1445,32 @@ mod tests {
         .unwrap();
         assert_eq!(form["wrapper"], "selfRequest");
         assert_eq!(form["request_preview"]["body"], "id=1");
+        let dynamic = preview(
+            r#"{"path":"/kczxdhl/queryZdylmInfo?sslmid=","method":"GET","fields":[["sslmid","S-1"]]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            dynamic["request_preview"]["url"],
+            "https://spoc.buaa.edu.cn/spocnewht/kczxdhl/queryZdylmInfo?sslmid=S-1"
+        );
+        assert!(
+            preview(
+                r#"{"path":"/kczxdhl/queryZdylmInfo?sslmid=","method":"GET","fields":[["sslmid","x&admin=1"]]}"#,
+            )
+            .is_err()
+        );
+        assert!(preview(r#"{"path":"/sys/logout","method":"POST","data":{"id":"1"}}"#).is_err());
         assert!(preview(r#"{"path":"/not-recovered","method":"POST","fields":[]}"#,).is_err());
         assert!(
             preview(r#"{"path":"/sys/login","method":"POST","fields":[["password","secret"]]}"#,)
+                .is_err()
+        );
+        assert!(
+            preview(r#"{"path":"/sys/login","method":"POST","fields":[["Password","secret"]]}"#,)
+                .is_err()
+        );
+        assert!(
+            preview(r#"{"path":"/sys/logout","method":"POST","fields":[["id","1"],["id","2"]]}"#,)
                 .is_err()
         );
     }

@@ -2,6 +2,7 @@
 //! invocation-only token and never logging in or refreshing credentials.
 //! Reserve/cancel is admitted as an offline intent into a caller-owned ledger
 //! with a public-frontend-derived request preview and is never transmitted.
+use crate::preview::{credential_field, js_number, scalar_json};
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
@@ -701,9 +702,10 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
 
 // ------------------------------------------------------- reservation intents
 //
-// No source establishes a seat-reservation endpoint, request body or
-// postcondition, so a write is never transmitted; the intent is admitted into
-// a caller-owned ledger, exactly like the enrol and contribution contracts.
+// The public frontend establishes the seat-reservation endpoint and AES
+// request shape, but no authorized remote acceptance or postcondition is
+// verified, so a write is never transmitted; the intent is admitted into a
+// caller-owned ledger.
 
 const MAX_LEDGER: usize = 1024;
 const MAX_IDENTITY: usize = 200;
@@ -754,7 +756,7 @@ fn valid_ledger_key(value: &str) -> bool {
 fn invalid_intent() -> Error {
     Error::new(
         "invalid_input",
-        "invalid library reservation intent: operation reserve|cancel with area_id, day, start, end and seat_id (plus reservation_id for cancel); no credential is accepted",
+        "invalid library reservation intent: operation reserve|cancel with slot fields or kind=study dates and seat_id (plus reservation_id for cancel); no credential is accepted",
     )
 }
 
@@ -1021,12 +1023,6 @@ const ENDPOINTS: &[(&str, &str, &str, bool)] = &[
     ("v4_space_qr_change", "/v4/space/qr_change", "POST", true),
     ("v4_space_qr_touch", "/v4/space/qr_touch", "POST", true),
     ("v4_member_studyTree", "/v4/member/studyTree", "POST", false),
-    (
-        "v4_member_checkStudyOpenTime",
-        "/v4/member/checkStudyOpenTime",
-        "POST",
-        false,
-    ),
     ("v4_space_qr_wait", "/v4/space/qr_wait", "POST", true),
     ("v4_space_unwait", "/v4/space/unwait", "POST", false),
 ];
@@ -1074,7 +1070,7 @@ fn ordered_object(fields: &[(String, Value)]) -> Result<String, Error> {
         }
         object.push_str(&serde_json::to_string(key).map_err(|_| invalid_intent())?);
         object.push(':');
-        object.push_str(&serde_json::to_string(value).map_err(|_| invalid_intent())?);
+        object.push_str(&scalar_json(value).ok_or_else(invalid_intent)?);
     }
     object.push('}');
     Ok(object)
@@ -1115,30 +1111,46 @@ fn action_plaintext(input: &ActionPreviewInput) -> Result<String, Error> {
     body.push_str("\"id\":");
     body.push_str(&serde_json::to_string(id).map_err(|_| invalid_intent())?);
     if let Some(points) = &input.points {
-        if !points.lat.as_f64().is_some_and(f64::is_finite)
-            || !points.lng.as_f64().is_some_and(f64::is_finite)
-            || points.time < 0
-        {
-            return Err(invalid_intent());
-        }
-        body.push_str(",\"points\":{\"lat\":");
-        body.push_str(&points.lat.to_string());
-        body.push_str(",\"lng\":");
-        body.push_str(&points.lng.to_string());
-        body.push_str(",\"time\":");
-        body.push_str(&points.time.to_string());
-        body.push('}');
+        body.push_str(",\"points\":");
+        body.push_str(&points_json(points)?);
     }
     body.push('}');
     Ok(body)
 }
 
+fn points_json(points: &ActionPoints) -> Result<String, Error> {
+    if !points.lat.as_f64().is_some_and(f64::is_finite)
+        || !points.lng.as_f64().is_some_and(f64::is_finite)
+        || points.time < 0
+    {
+        return Err(invalid_intent());
+    }
+    Ok(format!(
+        "{{\"lat\":{},\"lng\":{},\"time\":{}}}",
+        js_number(&points.lat),
+        js_number(&points.lng),
+        js_number(&serde_json::Number::from(points.time))
+    ))
+}
+
 /// Preview one recovered seat action. Sign-in, leave and checkout share the
 /// QR call site's `{query,id,points?}` object and its AES wrapper. Collect and
-/// uncollect post `{space_id}` without encryption. Nothing is transmitted.
+/// uncollect post `{space_id}` without encryption. StudySign posts
+/// `{seat_id,points?}` with AES. Nothing is transmitted.
 pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
     let _ = online;
     let request: ActionPreviewInput = parse_object(input).map_err(|_| invalid_intent())?;
+    if request.operation == "endpoint" {
+        if request.id.is_some()
+            || request.query.is_some()
+            || request.space_id.is_some()
+            || request.points.is_some()
+        {
+            return Err(invalid_intent());
+        }
+    } else if request.fields.is_some() {
+        return Err(invalid_intent());
+    }
     if let Some(endpoint_name) = &request.endpoint {
         if request.operation != "endpoint" {
             return Err(invalid_intent());
@@ -1153,8 +1165,11 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
         if fields.is_empty() || fields.len() > 32 {
             return Err(invalid_intent());
         }
+        let mut names = std::collections::BTreeSet::new();
         for (key, value) in fields {
-            if key.is_empty()
+            if credential_field(key)
+                || !names.insert(key)
+                || key.is_empty()
                 || key.chars().count() > MAX_IDENTITY
                 || key.chars().any(char::is_control)
                 || !matches!(
@@ -1238,10 +1253,26 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
                 false,
             )
         }
+        "studySign" => {
+            if request.id.is_some() || request.query.is_some() {
+                return Err(invalid_intent());
+            }
+            let seat = request.space_id.as_deref().ok_or_else(invalid_intent)?;
+            if !valid_identity(seat) {
+                return Err(invalid_intent());
+            }
+            let mut plain = format!("{{\"seat_id\":{}", serde_json::to_string(seat).unwrap());
+            if let Some(points) = &request.points {
+                plain.push_str(",\"points\":");
+                plain.push_str(&points_json(points)?);
+            }
+            plain.push('}');
+            ("/v4/space/studySign", plain, true)
+        }
         _ => {
             return Err(Error::new(
                 "unsupported",
-                "libbook preview only reconstructs signin, leave, checkout, collect and uncollect",
+                "libbook preview only reconstructs signin, studySign, leave, checkout, collect and uncollect",
             ));
         }
     };
@@ -1306,13 +1337,22 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         return Err(invalid_intent());
     }
     if study {
-        if payload.start.is_some() || payload.end.is_some() {
+        if payload.area_id.is_some()
+            || payload.day.is_some()
+            || payload.start.is_some()
+            || payload.end.is_some()
+        {
             return Err(invalid_intent());
         }
         if matches!(request.operation, Intent::Reserve)
             && (payload.begdate.as_deref().is_none_or(|day| !valid_day(day))
                 || payload.enddate.as_deref().is_none_or(|day| !valid_day(day))
                 || matches!((&payload.begdate, &payload.enddate), (Some(start), Some(end)) if start > end))
+        {
+            return Err(invalid_intent());
+        }
+        if matches!(request.operation, Intent::Cancel)
+            && (payload.begdate.is_some() || payload.enddate.is_some())
         {
             return Err(invalid_intent());
         }
@@ -1436,12 +1476,29 @@ pub fn schema() -> Value {
         "reservation":{"description":"Offline seat-reservation-intent ledger plus a frontend-derived request preview. The public app posts /v4/space/confirm with an AES-CBC body and /v4/space/cancel with the reservation id; nothing is transmitted.",
             "input":{"type":"object","additionalProperties":false,"required":["operation","payload"],
                 "properties":{"operation":{"enum":["reserve","cancel"]},
-                    "payload":{"type":"object","additionalProperties":false,"required":["area_id","day","start","end","seat_id"],"properties":{
+                    "payload":{"type":"object","additionalProperties":false,"required":["seat_id"],"properties":{
                         "area_id":{"type":"string"},"day":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},
-                        "seat_id":{"type":["string","null"]}}},
+                        "kind":{"enum":["study"]},"begdate":{"type":"string"},"enddate":{"type":"string"},
+                        "seat_id":{"type":"string","minLength":1}}},
                     "reservation_id":{"type":["string","null"]},
                     "previous_ledger":{"type":"array","maxItems":1024,"items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
-                    "reconfirm":{"type":"boolean"}}},
+                    "reconfirm":{"type":"boolean"}},
+                "allOf":[
+                    {"if":{"properties":{"operation":{"const":"reserve"}}},"then":{"properties":{"payload":{"anyOf":[
+                        {"required":["area_id","day","start","end","seat_id"],
+                            "not":{"anyOf":[{"required":["kind"]},{"required":["begdate"]},{"required":["enddate"]}]}},
+                        {"required":["kind","begdate","enddate","seat_id"],"properties":{"kind":{"const":"study"}},
+                            "not":{"anyOf":[{"required":["area_id"]},{"required":["day"]},{"required":["start"]},{"required":["end"]}]}}
+                    ]}}}},
+                    {"if":{"properties":{"operation":{"const":"cancel"}}},"then":{
+                        "required":["reservation_id"],
+                        "properties":{"reservation_id":{"type":"string","minLength":1},"payload":{"anyOf":[
+                            {"required":["area_id","day","start","end","seat_id"],
+                                "not":{"anyOf":[{"required":["kind"]},{"required":["begdate"]},{"required":["enddate"]}]}},
+                            {"required":["kind","seat_id"],"properties":{"kind":{"const":"study"}},
+                                "not":{"anyOf":[{"required":["area_id"]},{"required":["day"]},{"required":["start"]},{"required":["end"]},{"required":["begdate"]},{"required":["enddate"]}]}}
+                        ]}}}}
+                ]},
             "output":{"type":"object","required":["type","result","operation","idempotency_key","admitted","lifecycle_ledger","required_gate","remote_request","network_requests_performed","write_operations_performed","remote_postcondition","evidence_basis","request_preview"],
                 "properties":{"type":{"const":"libbook_reservation_intent"},"result":{"const":"reservation_intent_admitted"},
                     "operation":{"enum":["reserve","cancel"]},"idempotency_key":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -1456,8 +1513,8 @@ pub fn schema() -> Value {
                             "body":{"type":"object"},"body_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                             "encryption":{"type":["object","null"]},"sent":{"const":false}}}}},
             "network":"None. Offline intent ledger; --online changes nothing."},
-        "preview":{"description":"Offline previews for recovered frontend endpoints. Named seat actions (signin, leave, checkout, collect, uncollect) keep their exact bodies; operation=endpoint with endpoint and ordered fields covers the full recovered allowlist. Nothing is transmitted.",
-            "operations":["signin","leave","checkout","collect","uncollect","endpoint"],
+        "preview":{"description":"Offline previews for recovered frontend endpoints. Named seat actions keep their exact bodies; operation=endpoint with endpoint and ordered fields covers the full recovered allowlist. Ordered fields preserve AES plaintext order; plain JSON output is normalized. Nothing is transmitted.",
+            "operations":["signin","studySign","leave","checkout","collect","uncollect","endpoint"],
             "endpoints":ENDPOINTS.iter().map(|(name,path,method,encrypted)| json!({"name":name,"path":path,"method":method,"encrypted":encrypted})).collect::<Vec<_>>(),
             "network":"None."}})
 }
@@ -1994,12 +2051,24 @@ mod tests {
             "https://booking.lib.buaa.edu.cn/v4/member/uncollectseat"
         );
         assert!(preview(r#"{"operation":"studySign","id":"B1"}"#, false).is_err());
+        assert_eq!(
+            preview(r#"{"operation":"studySign","space_id":"S-9"}"#, false).unwrap()["request_preview"]
+                ["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/studySign"
+        );
         assert!(preview(r#"{"operation":"collect","id":"B1"}"#, false).is_err());
+        assert!(
+            preview(
+                r#"{"operation":"signin","id":"B1","fields":[["id","B1"]]}"#,
+                false,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn full_endpoint_preview_covers_the_recovered_allowlist() {
-        assert_eq!(ENDPOINTS.len(), 52);
+        assert_eq!(ENDPOINTS.len(), 51);
         let scanned = preview(
             r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[["str","B1"]]}"#,
             false,
@@ -2014,6 +2083,13 @@ mod tests {
             "AES-128-CBC"
         );
         assert_eq!(scanned["request_preview"]["sent"], false);
+        assert!(
+            preview(
+                r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","id":"B1","fields":[["str","B1"]]}"#,
+                false,
+            )
+            .is_err()
+        );
         let plain = preview(
             r#"{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["seat_id","S-9"],["wait_id","W-1"]]}"#,
             false,
@@ -2035,6 +2111,24 @@ mod tests {
                 false,
             )
             .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[["token","secret"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["id","1"],["id","2"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            ordered_object(&[("n".into(), serde_json::json!(1.0))]).unwrap(),
+            r#"{"n":1}"#
         );
     }
 
@@ -2118,6 +2212,10 @@ mod tests {
             r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":["zz"]}"#,
             // No credential is accepted on the intent surface.
             r#"{"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9","session":{"token":"t"}}}"#,
+            // Study intents reject slot-only fields and unvalidated cancel dates.
+            r#"{"operation":"reserve","payload":{"kind":"study","begdate":"2026-12-02","enddate":"2026-12-03","seat_id":"S-9","area_id":"A-1"}}"#,
+            r#"{"operation":"reserve","payload":{"kind":"study","begdate":"2026-12-02","enddate":"2026-12-03","seat_id":"S-9","day":"2026-12-02"}}"#,
+            r#"{"operation":"cancel","reservation_id":"R","payload":{"kind":"study","seat_id":"S-9","begdate":"2026-12-02"}}"#,
         ] {
             let outcome = reservation(input, false);
             assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");
