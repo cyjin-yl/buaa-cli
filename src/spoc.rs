@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+#[path = "spoc_endpoints.rs"]
+mod endpoint_table;
+
 const MAX_HTML: usize = 2 * 1024 * 1024;
 const MAX_TITLE: usize = 512;
 const MAX_FORMS: usize = 16;
@@ -711,8 +714,222 @@ fn inco_aes_param(plain: &[u8]) -> Result<String, Error> {
     Ok(STANDARD.encode(output))
 }
 
-/// Reconstruct one public-frontend inco request without performing it.
+fn urlencode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectPreviewInput {
+    path: String,
+    method: String,
+    #[serde(default)]
+    fields: Option<Vec<(String, Value)>>,
+    #[serde(default)]
+    data: serde_json::Map<String, Value>,
+}
+
+fn direct_endpoint(path: &str, method: &str) -> Option<u8> {
+    for (candidate, candidate_method, wrapper) in endpoint_table::ENDPOINTS {
+        if *candidate == path && *candidate_method == method {
+            return Some(*wrapper);
+        }
+    }
+    for (candidate, candidate_method, wrapper) in endpoint_table::ENDPOINTS {
+        if *candidate_method == method
+            && (candidate.ends_with('/') || candidate.contains('?'))
+            && path.starts_with(candidate)
+            && path.len() > candidate.len()
+        {
+            return Some(*wrapper);
+        }
+    }
+    None
+}
+
+fn ordered_object(fields: &[(String, Value)]) -> Result<String, Error> {
+    let mut object = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            object.push(',');
+        }
+        object.push_str(&serde_json::to_string(key).map_err(|_| invalid_inventory())?);
+        object.push(':');
+        object.push_str(&serde_json::to_string(value).map_err(|_| invalid_inventory())?);
+    }
+    object.push('}');
+    Ok(object)
+}
+
+fn scalar_wire(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn direct_preview(input: &str) -> Result<Value, Error> {
+    let request: DirectPreviewInput =
+        serde_json::from_str(input).map_err(|_| invalid_inventory())?;
+    let method = request.method.to_ascii_uppercase();
+    if method != "GET" && method != "POST" {
+        return Err(invalid_inventory());
+    }
+    let wrapper = direct_endpoint(&request.path, &method).ok_or_else(|| {
+        Error::new(
+            "unsupported",
+            "the selected path and method are not in the recovered SPOC endpoint allowlist",
+        )
+    })?;
+    if wrapper == 2 {
+        return Err(Error::new(
+            "unsupported",
+            "inco endpoints use the operation/sqlid preview form",
+        ));
+    }
+    if request.data.len() > 32 || request.fields.as_ref().is_some_and(|fields| fields.len() > 32) {
+        return Err(invalid_inventory());
+    }
+    if request.fields.is_some() && !request.data.is_empty() {
+        return Err(invalid_inventory());
+    }
+    let fields = match request.fields {
+        Some(fields) => fields,
+        None => request.data.into_iter().collect(),
+    };
+    let mut validated = Vec::new();
+    for (key, value) in fields {
+        if [
+            "password",
+            "pwd",
+            "token",
+            "access_token",
+            "paySecret",
+            "cardNo",
+            "secret",
+            "code",
+            "verificationCode",
+            "smscode",
+        ]
+        .contains(&key.as_str())
+            || key.is_empty()
+            || key.chars().count() > MAX_INVENTORY_IDENTITY
+            || key.chars().any(char::is_control)
+            || !matches!(value, Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_))
+        {
+            return Err(invalid_inventory());
+        }
+        if let Value::String(text) = &value {
+            if text.chars().count() > 2000 || text.chars().any(char::is_control) {
+                return Err(invalid_inventory());
+            }
+        }
+        validated.push((key, value));
+    }
+    let mut headers = json!({
+        "Token": "Inco-<caller-supplied-token>",
+        "RoleCode": "<caller-supplied-role-code>",
+        "X-Requested-With": "XMLHttpRequest",
+    });
+    let (url, body, content_type) = if wrapper == 1 {
+        let mut form = String::new();
+        for (key, value) in &validated {
+            let Some(text) = scalar_wire(value) else { continue };
+            if !form.is_empty() {
+                form.push('&');
+            }
+            form.push_str(&urlencode(key));
+            form.push('=');
+            form.push_str(&urlencode(&text));
+        }
+        headers["Content-Type"] = json!("application/x-www-form-urlencoded");
+        (format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path), form, "form")
+    } else if method == "GET" {
+        let mut query = String::new();
+        for (key, value) in &validated {
+            let Some(text) = scalar_wire(value) else { continue };
+            if !query.is_empty() {
+                query.push('&');
+            }
+            query.push_str(&urlencode(key));
+            query.push('=');
+            query.push_str(&urlencode(&text));
+        }
+        let separator = if request.path.contains('?') { '&' } else { '?' };
+        let url = if query.is_empty() {
+            format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path)
+        } else {
+            format!("https://spoc.buaa.edu.cn/spocnewht{}{separator}{query}", request.path)
+        };
+        headers["Content-Type"] = json!("application/x-www-form-urlencoded");
+        (url, String::new(), "query")
+    } else {
+        let body = ordered_object(&validated)?;
+        headers["Content-Type"] = json!("application/json");
+        (format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path), body, "json")
+    };
+    let bytes = body.as_bytes();
+    Ok(json!({
+        "schema_version": 1,
+        "type": "spoc_direct_request_preview",
+        "path": request.path,
+        "method": method,
+        "wrapper": if wrapper == 1 { "selfRequest" } else { "direct" },
+        "request_preview": {
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body": if content_type == "json" {
+                serde_json::from_str(&body).map_err(|_| invalid_inventory())?
+            } else { json!(body) },
+            "body_sha256": format!("{:x}", Sha256::digest(bytes)),
+            "body_kind": content_type,
+            "sent": false,
+        },
+        "remote_request": false,
+        "network_requests_performed": false,
+        "write_operations_performed": false,
+        "remote_postcondition": "unknown",
+        "evidence_basis": "public_frontend_request_config_reconstruction",
+        "not_claimed": ["remote_success", "remote_postcondition", "authorized_session"],
+    }))
+}
+
+/// Reconstruct one public-frontend inco or direct request without performing it.
 pub fn preview(input: &str) -> Result<Value, Error> {
+    if input.len() > MAX_INVENTORY_INPUT {
+        return Err(invalid_inventory());
+    }
+    let value: Value = serde_json::from_str(input).map_err(|_| invalid_inventory())?;
+    if value.get("path").is_some() {
+        return direct_preview(input);
+    }
+    inco_preview(input)
+}
+
+/// Reconstruct one public-frontend inco request without performing it.
+fn inco_preview(input: &str) -> Result<Value, Error> {
     if input.len() > MAX_INVENTORY_INPUT {
         return Err(invalid_inventory());
     }
@@ -988,6 +1205,16 @@ pub fn schema() -> Value {
                     "data":{"type":"object","additionalProperties":true,"default":{}}
                 }
             },
+            "direct_input": {
+                "type":"object","additionalProperties":false,"required":["path","method"],
+                "description":"Reconstruct a direct JSON or selfRequest form endpoint. No credential is accepted and no request is sent.",
+                "properties":{
+                    "path":{"type":"string"},"method":{"enum":["GET","POST"]},
+                    "fields":{"type":"array","maxItems":32,"items":{"type":"array","minItems":2,"maxItems":2}},
+                    "data":{"type":"object","additionalProperties":true,"default":{}}
+                }
+            },
+            "endpoints":endpoint_table::ENDPOINTS.iter().map(|(path,method,wrapper)| json!({"path":path,"method":method,"wrapper":match *wrapper {0=>"direct",1=>"selfRequest",_=>"inco"}})).collect::<Vec<_>>(),
             "output": {
                 "$schema":"https://json-schema.org/draft/2020-12/schema",
                 "type":"object","additionalProperties":false,
@@ -1054,6 +1281,42 @@ mod tests {
         ] {
             assert!(preview(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn direct_preview_covers_the_recovered_endpoint_table() {
+        assert_eq!(endpoint_table::ENDPOINTS.len(), 371);
+        let post = preview(
+            r#"{"path":"/sys/logout","method":"POST","fields":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(post["type"], "spoc_direct_request_preview");
+        assert_eq!(post["wrapper"], "direct");
+        assert_eq!(post["request_preview"]["body"], json!({}));
+        assert_eq!(post["request_preview"]["sent"], false);
+        let get = preview(
+            r#"{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            get["request_preview"]["url"],
+            "https://spoc.buaa.edu.cn/spocnewht/component/getSsyx?yxdm=01"
+        );
+        assert_eq!(get["request_preview"]["body"], "");
+        let form = preview(
+            r#"{"path":"/zdydrdcZdydr/getSfwhmbById","method":"POST","fields":[["id","1"]]}"#,
+        )
+        .unwrap();
+        assert_eq!(form["wrapper"], "selfRequest");
+        assert_eq!(form["request_preview"]["body"], "id=1");
+        assert!(preview(
+            r#"{"path":"/not-recovered","method":"POST","fields":[]}"#,
+        )
+        .is_err());
+        assert!(preview(
+            r#"{"path":"/sys/login","method":"POST","fields":[["password","secret"]]}"#,
+        )
+        .is_err());
     }
     use std::collections::{BTreeMap, BTreeSet};
 

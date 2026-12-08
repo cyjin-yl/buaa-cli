@@ -285,7 +285,12 @@
       "blocker": "Governed public entry and source-bound JavaScript observation are verified, including one private immutable app bundle and offline metadata reuse. The retained app establishes the generic incoRequest AES-128-CBC/ZeroPadding wrapper and operation paths, now reproduced by spoc preview without transmission. This is public contract evidence, not an authenticated service. A verified current course/session/material read contract, the specific inventory sqlid and field meanings, accessible authorized course inventory and private credential delivery are still required. The 2026-12-08 authorized browser observation stopped at the SSO CAPTCHA after one submission and made no second attempt; no authenticated inventory XHR or write was captured.",
       "blocker_issue": "https://github.com/cyjin-yl/buaa-cli/issues/42",
       "evidence": {
-        "inco_preview_2026_12_08": {
+"direct_preview_2026_12_08": {
+          "command": "buaa spoc preview with path, method and ordered fields",
+          "implemented": "The retained app bundle yields 371 unique request configurations: 359 direct JSON requests, 5 selfRequest forms and 7 inco wrappers. The schema enumerates all of them; direct GET builds a query, direct POST builds JSON, and selfRequest builds a form. Unknown path/method pairs and credential fields are refused.",
+          "boundary": "No transport is opened. The specific inventory sqlid, authenticated session and remote postcondition remain unverified."
+        },
+                "inco_preview_2026_12_08": {
           "command": "buaa spoc preview",
           "implemented": "Reconstructs the public app's generic incoRequest wrapper for insert, update, delete, queryOne, queryList and queryByPage. The receipt contains the fixed /spocnewht/inco/ht/... URL, Token and RoleCode placeholders, AES-128-CBC/ZeroPadding {param} body, body SHA-256 and sent false. An independent OpenSSL ZeroPadding vector guards the ciphertext.",
           "boundary": "No credential is accepted and no transport is opened. The specific inventory sqlid, field meanings, authorization and remote postcondition remain unverified; the authorized browser observation stopped at the SSO CAPTCHA after one submission and captured no authenticated inventory XHR or write."

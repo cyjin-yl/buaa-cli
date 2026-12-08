@@ -64,3 +64,20 @@ The specific inventory `sqlid`, field meanings, authorization and remote
 postcondition remain unverified. A 2026-12-08 authorized browser observation
 reached the SSO CAPTCHA and stopped without a second attempt; no authenticated
 inventory XHR or write was captured.
+
+## Full direct endpoint allowlist
+
+The retained app bundle contains 371 unique request configurations: 359 direct
+JSON requests, 5 `selfRequest` forms and 7 inco wrappers. `buaa spoc preview`
+accepts a direct form in addition to the inco form:
+
+```sh
+printf '%s' '{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]]}' \
+  | buaa spoc preview
+```
+
+`buaa schema` lists every endpoint under `spoc.preview.endpoints`. Direct GET
+previews build a query string, direct POST previews build JSON, and
+`selfRequest` previews build a form body. Ordered field pairs preserve the
+caller's property order. Unknown path/method pairs and credential fields are
+refused; nothing is transmitted.

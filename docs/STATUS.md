@@ -4101,3 +4101,13 @@ previews append `nocache` and sign the query string; POST previews sign the
 urlencoded body. Ordered field pairs preserve form order, and secret fields
 are refused. The 24 venue library cases include fixed GET and dynamic-path
 signature vectors. No request is sent.
+
+## 2026-12-08: full SPOC request-configuration allowlist
+
+The retained SPOC app bundle contains 371 unique request configurations: 359
+direct JSON requests, 5 `selfRequest` forms and 7 inco wrappers. The schema
+enumerates all of them. `spoc preview` now accepts direct `{path,method,fields}`
+input, building query strings for GET, JSON for direct POST and form bodies
+for `selfRequest`. Ordered fields preserve caller order; credentials and
+unknown path/method pairs are refused. The 17 SPOC library cases include the
+full-allowlist regression. No request is sent.
