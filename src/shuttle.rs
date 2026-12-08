@@ -354,6 +354,7 @@ fn observed_response_rejection(
 /// session jar holds (delivered, retired and transmitted spellings) against
 /// the raw body, MIME metadata and the decoded result projection. Anonymous
 /// requests pass `None`, leaving their behavior exactly as before.
+#[allow(clippy::type_complexity)]
 struct LiveResponse<'a> {
     status: u16,
     retry: bool,
@@ -573,8 +574,7 @@ fn credential_html_echoed(
     let elements = Selector::parse("*").expect("constant selector");
     document.select(&elements).any(|element| {
         element.value().attrs().any(|(name, value)| {
-            credential_text_echoed(contains, name)
-                || credential_text_echoed(contains, value)
+            credential_text_echoed(contains, name) || credential_text_echoed(contains, value)
         })
     })
 }
@@ -631,9 +631,7 @@ fn live_admission(operation: &str, response: LiveResponse<'_>) -> Value {
         return json!({"operation":operation,"status":"blocked","http_status":status,"body_complete":complete,
         "reason":"decoded response projection echoed newly issued session material; output withheld"});
     }
-    if credential
-        .is_some_and(|contains| credential_echoed_value(&result, contains))
-    {
+    if credential.is_some_and(|contains| credential_echoed_value(&result, contains)) {
         return json!({"operation":operation,"status":"blocked","http_status":status,"body_complete":complete,
         "reason":"decoded response projection echoed authentication session material; output withheld"});
     }
@@ -676,6 +674,7 @@ fn reports_missing_authentication(bytes: &[u8]) -> bool {
         == Some("<script>alert('未获取到认证信息，请退出后重新进入');history.back()</script>")
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_page_assessed(
     bytes: &[u8],
     content_type: Option<&str>,
@@ -859,18 +858,16 @@ fn validate(value: &Value) -> Result<&str, Error> {
         if !valid_date(value) || !valid_identifier(value, "shifts_number") {
             return Err(invalid());
         }
-    } else if operation == "schedule" {
-        if !valid_date(value) || !valid_identifier(value, "route") {
-            return Err(invalid());
-        }
+    } else if operation == "schedule" && (!valid_date(value) || !valid_identifier(value, "route")) {
+        return Err(invalid());
     }
     for field in ["captcha", "intent", "confirm"] {
-        if let Some(v) = value.get(field) {
-            if !v.as_str().is_some_and(|s| {
+        if let Some(v) = value.get(field)
+            && !v.as_str().is_some_and(|s| {
                 !s.is_empty() && s.chars().count() <= 4096 && !s.chars().any(char::is_control)
-            }) {
-                return Err(invalid());
-            }
+            })
+        {
+            return Err(invalid());
         }
     }
     for field in ["source", "response"] {
@@ -1272,9 +1269,9 @@ fn session_observation(mut observation: Value, date: &str, route: u64) -> Value 
 /// durable refusal; pacing sleeps before transmission, never during the CAS
 /// redirect chain (handled inside the authentication itself).
 fn admit_session_read(lease: &mut RequestLease<'_>) -> Result<(), Error> {
-    let reservation = lease.reserve_followup().map_err(|_| {
-        session_error("governor_error", "cannot admit shuttle session follow-up")
-    })?;
+    let reservation = lease
+        .reserve_followup()
+        .map_err(|_| session_error("governor_error", "cannot admit shuttle session follow-up"))?;
     if !reservation.cooldown_wait.is_zero() {
         return Err(session_error(
             "cooldown",
@@ -1315,9 +1312,11 @@ pub(crate) fn session_with_network(
         deserialize_object(&mut deserializer).map_err(|_| session_invalid())?;
     deserializer.end().map_err(|_| session_invalid())?;
     if !input.read.enabled {
-        return Ok(json!({"result":"disabled","read_only":true,"submitted":false,
+        return Ok(
+            json!({"result":"disabled","read_only":true,"submitted":false,
             "written_requests":0,"service":"zhihuixiaoche","network_performed":false,
-            "write_operations_performed":false}));
+            "write_operations_performed":false}),
+        );
     }
     // Reuse the shared read descriptor validators: the session read is the
     // same ticketInfoPage contract as the anonymous page/availability reads.
@@ -1402,7 +1401,10 @@ pub(crate) fn session_with_network(
                 _ => lease.finish_without_request(),
             };
             settled.map_err(|_| {
-                session_error("governor_error", "cannot settle shuttle authentication attempt")
+                session_error(
+                    "governor_error",
+                    "cannot settle shuttle authentication attempt",
+                )
             })?;
             return Err(failure);
         }
@@ -1494,9 +1496,8 @@ pub(crate) fn session_with_network(
             "network_error" | "body_limit" => lease.finish(Outcome::NetworkFailure),
             _ => lease.finish_without_request(),
         };
-        settled.map_err(|_| {
-            session_error("governor_error", "cannot settle shuttle session read")
-        })?;
+        settled
+            .map_err(|_| session_error("governor_error", "cannot settle shuttle session read"))?;
         return Err(failure);
     }
     // Keep the raw declaration spellings in the module's own echo guard too so
@@ -1559,7 +1560,11 @@ pub(crate) fn session_with_network(
         })
     }
     .map_err(|_| session_error("governor_error", "cannot persist shuttle request outcome"))?;
-    Ok(session_observation(result, &input.read.date, input.read.route))
+    Ok(session_observation(
+        result,
+        &input.read.date,
+        input.read.route,
+    ))
 }
 
 /// Exact input field/null contract; output is a tagged observation envelope.
@@ -1826,7 +1831,7 @@ mod tests {
                     network_failure: !complete,
                 })
                 .unwrap();
-            assert_eq!(governor.status().unwrap().safety_latched, false);
+            assert!(!governor.status().unwrap().safety_latched);
             drop(governor);
             std::fs::remove_dir_all(path).unwrap();
         }
@@ -2241,7 +2246,10 @@ mod tests {
         use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, SET_COOKIE};
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
-        headers.insert(SET_COOKIE, HeaderValue::from_static("shuttle=private-value"));
+        headers.insert(
+            SET_COOKIE,
+            HeaderValue::from_static("shuttle=private-value"),
+        );
         let body = b"<body><span>pri</span><span>vate-value</span><script>var csrf_token='abc_123';</script></body>";
         let result = admit_fixture("page", 200, &headers, body, true);
         assert_eq!(result["status"], "blocked");
@@ -2287,13 +2295,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
         headers.insert(SET_COOKIE, HeaderValue::from_static("sid=abc/123"));
-        let result = admit_fixture(
-            "service",
-            200,
-            &headers,
-            br#"x{"x":"abc\/123"}"#,
-            true,
-        );
+        let result = admit_fixture("service", 200, &headers, br#"x{"x":"abc\/123"}"#, true);
         assert_eq!(result["status"], "blocked");
         assert!(result.get("evidence").is_none());
     }
@@ -2432,9 +2434,10 @@ mod tests {
             r#"["a","b"]"#.to_owned(),
             "null".to_owned(),
             format!("{} {{}}", session_request_json()),
-            session_request_json()
-                .to_string()
-                .replace("\"authorized\":true", "\"authorized\":true,\"authorized\":false"),
+            session_request_json().to_string().replace(
+                "\"authorized\":true",
+                "\"authorized\":true,\"authorized\":false",
+            ),
             session_request_json()
                 .to_string()
                 .replace("\"authorized\":true", "\"authorized\":true,\"extra\":0"),
@@ -2555,7 +2558,10 @@ mod tests {
         assert!(!result.to_string().contains("session-cookie-private"));
 
         // Scalar and object-key projection forms match too.
-        assert!(credential_echoed_value(&json!("session-cookie-private"), &session_secret));
+        assert!(credential_echoed_value(
+            &json!("session-cookie-private"),
+            &session_secret
+        ));
         assert!(credential_echoed_value(
             &json!({"session-cookie-private": 1}),
             &session_secret
@@ -2564,7 +2570,10 @@ mod tests {
             &json!("session-cookie- private"),
             &session_secret
         ));
-        assert!(!credential_echoed_value(&json!("ordinary"), &session_secret));
+        assert!(!credential_echoed_value(
+            &json!("ordinary"),
+            &session_secret
+        ));
 
         // The upstream missing-authentication page keeps its dedicated
         // result (and therefore the CredentialRejected settle) under the

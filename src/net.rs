@@ -165,9 +165,9 @@ fn classroom_ppt_query_allowed(url: &Url) -> bool {
         } else {
             value.len() <= 20
                 && value.bytes().all(|byte| byte.is_ascii_digit())
-                && value.parse::<u64>().is_ok_and(|number| {
-                    number > 0 && (index < 3 || number <= 512)
-                })
+                && value
+                    .parse::<u64>()
+                    .is_ok_and(|number| number > 0 && (index < 3 || number <= 512))
         };
         if seen[index] || !valid {
             return false;
@@ -1777,6 +1777,7 @@ impl ArchiveClient {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fetch_with_archive_status<T>(
         &self,
         url: &Url,
@@ -1961,8 +1962,7 @@ impl ArchiveClient {
             let hop_body = match read_bounded_body(&mut raw, MAX_REDIRECT_BODY) {
                 Ok(body) => body,
                 Err(error) => {
-                    let network_failure =
-                        matches!(error.code, "network_error" | "body_limit");
+                    let network_failure = matches!(error.code, "network_error" | "body_limit");
                     drop(raw);
                     lease
                         .finish(Outcome::Http {
@@ -1986,8 +1986,7 @@ impl ArchiveClient {
                             || issued.echoed(value.as_bytes()))
                 })
             {
-                redirect_issue =
-                    Some((hop_status, hop_challenge, RedirectIssue::CredentialEcho));
+                redirect_issue = Some((hop_status, hop_challenge, RedirectIssue::CredentialEcho));
                 break;
             }
             // Challenge headers are observed facts. The body is classified by
@@ -2002,13 +2001,11 @@ impl ArchiveClient {
                 crate::recordings::subtitles::RedirectBodyReview::Empty
                 | crate::recordings::subtitles::RedirectBodyReview::Admitted => {}
                 crate::recordings::subtitles::RedirectBodyReview::SessionRefused => {
-                    redirect_issue =
-                        Some((hop_status, hop_challenge, RedirectIssue::AuthRefusal));
+                    redirect_issue = Some((hop_status, hop_challenge, RedirectIssue::AuthRefusal));
                     break;
                 }
                 crate::recordings::subtitles::RedirectBodyReview::Indeterminate => {
-                    redirect_issue =
-                        Some((hop_status, hop_challenge, RedirectIssue::Unreviewable));
+                    redirect_issue = Some((hop_status, hop_challenge, RedirectIssue::Unreviewable));
                     break;
                 }
             }
@@ -2048,13 +2045,11 @@ impl ArchiveClient {
             drop(raw);
             let scoped = session.cookie;
             let started = lease.start_request(|| {
-                if scoped
-                    .is_some_and(|cookie| {
-                        cookie
-                            .expires
-                            .is_some_and(|expiry| expiry <= SystemTime::now())
-                    })
-                {
+                if scoped.is_some_and(|cookie| {
+                    cookie
+                        .expires
+                        .is_some_and(|expiry| expiry <= SystemTime::now())
+                }) {
                     return StartAttempt::CredentialExpired;
                 }
                 let mut followup = session
@@ -2114,12 +2109,12 @@ impl ArchiveClient {
                 RedirectIssue::Challenge | RedirectIssue::AuthRefusal | RedirectIssue::Target
             );
             let error = match issue {
-                RedirectIssue::Challenge
-                | RedirectIssue::AuthRefusal
-                | RedirectIssue::Target => Error::new(
-                    "auth_latched",
-                    "classroom session requires deliberate safety review",
-                ),
+                RedirectIssue::Challenge | RedirectIssue::AuthRefusal | RedirectIssue::Target => {
+                    Error::new(
+                        "auth_latched",
+                        "classroom session requires deliberate safety review",
+                    )
+                }
                 RedirectIssue::AmbiguousLocation
                 | RedirectIssue::CredentialEcho
                 | RedirectIssue::Unreviewable => Error::new(
@@ -2200,14 +2195,11 @@ impl ArchiveClient {
                     issued.absorb(value.to_str().ok());
                 }
                 if issued.overflowed()
-                    || raw
-                        .headers()
-                        .iter()
-                        .any(|(name, value)| {
-                            name != reqwest::header::SET_COOKIE
-                                && (issued.echoed(name.as_str().as_bytes())
-                                    || issued.echoed(value.as_bytes()))
-                        })
+                    || raw.headers().iter().any(|(name, value)| {
+                        name != reqwest::header::SET_COOKIE
+                            && (issued.echoed(name.as_str().as_bytes())
+                                || issued.echoed(value.as_bytes()))
+                    })
                     || headers.iter().any(|(name, value)| {
                         issued.echoed(name.as_bytes()) || issued.echoed(value.as_bytes())
                     })
@@ -2977,8 +2969,8 @@ impl IssuedCookies {
         if value.is_empty() || unquoted == Some("") {
             return;
         }
-        let normalized_pair = (pair.len() != name.len() + 1 + value.len())
-            .then(|| format!("{name}={value}"));
+        let normalized_pair =
+            (pair.len() != name.len() + 1 + value.len()).then(|| format!("{name}={value}"));
         let unquoted_pair = unquoted.map(|value| format!("{name}={value}"));
         let added = pair
             .len()
@@ -3058,9 +3050,9 @@ impl IssuedCookies {
             serde_json::Value::String(text) => text_echoed(self, text),
             serde_json::Value::Number(number) => text_echoed(self, &number.to_string()),
             serde_json::Value::Array(items) => items.iter().any(|item| self.echoed_value(item)),
-            serde_json::Value::Object(members) => members.iter().any(|(key, item)| {
-                text_echoed(self, key) || self.echoed_value(item)
-            }),
+            serde_json::Value::Object(members) => members
+                .iter()
+                .any(|(key, item)| text_echoed(self, key) || self.echoed_value(item)),
             _ => false,
         }
     }
@@ -5149,11 +5141,9 @@ mod tests {
                     b"",
                 );
             } else {
-                assert!(
-                    request.starts_with(
-                        "GET /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json "
-                    )
-                );
+                assert!(request.starts_with(
+                    "GET /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json "
+                ));
                 reply(
                     socket,
                     200,
@@ -5226,14 +5216,30 @@ mod tests {
     fn transcript_redirect_challenge_or_refused_body_ends_without_a_followup() {
         for (headers, body, code) in [
             // A real challenge header is a session refusal.
-            ("Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nCF-Mitigated: challenge\r\n", &b""[..], "auth_latched"),
+            (
+                "Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nCF-Mitigated: challenge\r\n",
+                &b""[..],
+                "auth_latched",
+            ),
             // The reviewed envelope's non-zero code is a real refusal.
-            ("Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nContent-Type: application/json\r\n", &br#"{"code":401,"msg":"expired"}"#[..], "auth_latched"),
+            (
+                "Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nContent-Type: application/json\r\n",
+                &br#"{"code":401,"msg":"expired"}"#[..],
+                "auth_latched",
+            ),
             // Bytes the application review cannot classify are refused with
             // an unknown classification, never reported as a challenge.
-            ("Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nContent-Type: text/html\r\n", &b"<html><body>sign in</body></html>"[..], "unavailable"),
+            (
+                "Location: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\nContent-Type: text/html\r\n",
+                &b"<html><body>sign in</body></html>"[..],
+                "unavailable",
+            ),
             // Multiple Locations are indeterminate; neither is chosen.
-            ("Location: /login\r\nLocation: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\n", &b""[..], "unavailable"),
+            (
+                "Location: /login\r\nLocation: /courseapi/v3/web-socket/search-trans-result?sub_id=42&format=json\r\n",
+                &b""[..],
+                "unavailable",
+            ),
         ] {
             let fixture = Fixture::new();
             let server = Server::new(move |socket, _| {
@@ -5248,10 +5254,7 @@ mod tests {
                 false,
             );
             let url = Url::parse(CLASSROOM_TEST_URL).unwrap();
-            assert_eq!(
-                client.get(&url, classroom_track).unwrap_err().code,
-                code
-            );
+            assert_eq!(client.get(&url, classroom_track).unwrap_err().code, code);
             assert!(client.source.load(&url).unwrap().is_none());
             assert_eq!(server.count(), 1);
             // The shared public-source latch is unchanged; the session refusal
@@ -5324,7 +5327,11 @@ mod tests {
         let fixture = Fixture::new();
         let server = Server::new(|socket, request| {
             // The issued value is a synthetic fixture credential, not a real one.
-            assert!(request.to_ascii_lowercase().contains("cookie: session=issued"));
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("cookie: session=issued")
+            );
             reply(
                 socket,
                 302,
@@ -5521,15 +5528,13 @@ mod tests {
             // otherwise *next != current ends the chain immediately. Both
             // targets stay inside the transcript scope and keep the selected
             // lesson identity.
-            let next = if hop % 2 == 0 {
+            let next = if hop.is_multiple_of(2) {
                 "sub_id=42&format=json"
             } else {
                 "format=json&sub_id=42"
             };
             hop += 1;
-            assert!(
-                request.starts_with("GET /courseapi/v3/web-socket/search-trans-result?")
-            );
+            assert!(request.starts_with("GET /courseapi/v3/web-socket/search-trans-result?"));
             reply(
                 socket,
                 302,
@@ -6733,16 +6738,8 @@ mod tests {
                 "<a href='/public?service=%2Fcallback%3Fticket%3Dfixture42'>One</a>",
                 false,
             ),
-            (
-                "",
-                "<a href='/public?token=fixture42'>One</a>",
-                false,
-            ),
-            (
-                "",
-                "<a href='/public?id_token=fixture42'>One</a>",
-                false,
-            ),
+            ("", "<a href='/public?token=fixture42'>One</a>", false),
+            ("", "<a href='/public?id_token=fixture42'>One</a>", false),
             (
                 "",
                 "<span style='display:none'><a href='/login'>One</a></span>",
@@ -7101,7 +7098,7 @@ mod tests {
                 code
             );
             let state = fixture.governor().status().unwrap();
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             if cooldown {
                 assert!(state.cooldown_wait > Duration::from_secs(50));
             }
@@ -7646,7 +7643,7 @@ mod tests {
                 "status {status}, headers {headers:?}"
             );
             let state = fixture.governor().status().unwrap();
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             if *cooldown {
                 assert!(state.cooldown_wait > Duration::from_secs(50));
             } else {

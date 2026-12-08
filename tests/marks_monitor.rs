@@ -20,7 +20,8 @@ fn observation(rows: &[(&str, u8)]) -> Value {
 }
 
 fn stored_baseline(case: &str, input: &str) -> Value {
-    let dir = std::env::temp_dir().join(format!("buaa-marks-monitor-{}-{case}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("buaa-marks-monitor-{}-{case}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let path = dir.join("baseline.json");
     let path = path.to_str().unwrap();
@@ -51,16 +52,22 @@ fn monitor_input(rows: &[(&str, u8)], elapsed_ms: u64) -> Value {
 #[test]
 fn stored_baseline_round_trips_and_reports_grade_and_gpa_changes() {
     let mut input = observation(&[("Added", 90), ("Changed", 90)]);
-    let baseline = stored_baseline("diff", &observation(&[("Changed", 80), ("Removed", 80)]).to_string());
+    let baseline = stored_baseline(
+        "diff",
+        &observation(&[("Changed", 80), ("Removed", 80)]).to_string(),
+    );
     assert_eq!(baseline["gpa"], 3.0);
     input["observed_at_unix_ms"] = json!(baseline["saved_at_unix_ms"].as_u64().unwrap() + 900_000);
     input["baseline"] = baseline;
     let out = monitor(&input.to_string()).unwrap();
     assert_eq!(out["result"], "grade_changed");
     assert_eq!(out["observation"], "complete_nonempty");
-    assert_eq!(out["diff"], json!({"added":["Added"],"removed":["Removed"],"changed":[{
+    assert_eq!(
+        out["diff"],
+        json!({"added":["Added"],"removed":["Removed"],"changed":[{
         "name":"Changed","score":{"baseline":80,"current":90},
-        "credit":{"baseline":2.0,"current":2.0}}],"gpa":{"baseline":3.0,"current":4.0,"delta":1.0}}));
+        "credit":{"baseline":2.0,"current":2.0}}],"gpa":{"baseline":3.0,"current":4.0,"delta":1.0}})
+    );
 }
 
 #[test]
@@ -85,10 +92,16 @@ fn reordered_equivalent_policy_under_same_id_is_unchanged() {
 fn incomplete_and_failed_empty_observations_are_refused() {
     let mut input = monitor_input(&[], 900_000);
     input["marks_session"]["completeness"]["complete"] = json!(false);
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
     input["marks_session"]["completeness"]["complete"] = json!(true);
     input["marks_session"]["result"] = json!("fallback");
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
 }
 
 #[test]
@@ -97,7 +110,10 @@ fn complete_empty_reports_the_observation_and_null_gpa_delta() {
     let out = monitor(&input.to_string()).unwrap();
     assert_eq!(out["observation"], "complete_empty");
     assert_eq!(out["diff"]["removed"], json!(["Changed", "Removed"]));
-    assert_eq!(out["diff"]["gpa"], json!({"baseline":3.0,"current":null,"delta":null}));
+    assert_eq!(
+        out["diff"]["gpa"],
+        json!({"baseline":3.0,"current":null,"delta":null})
+    );
 }
 
 #[test]
@@ -114,10 +130,16 @@ fn polling_floor_reports_remaining_time_as_a_success() {
 fn earlier_timestamps_and_mismatched_scopes_are_refused() {
     let mut input = monitor_input(&[], 900_000);
     input["observed_at_unix_ms"] = json!(999);
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
     input["observed_at_unix_ms"] = json!(901_000);
     input["baseline"]["requested_xnxqdm"] = json!("20262");
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
 }
 
 #[test]
@@ -125,8 +147,16 @@ fn persisted_binary64_policy_remains_unchanged() {
     const POINT: &str = "1.0000000000000014";
     let mut input = observation(&[("Changed", 80)]);
     input["policy"]["bands"][0]["point"] = json!(POINT);
-    let baseline = stored_baseline("binary64", &input.to_string().replace(&format!("\"{POINT}\""), POINT));
-    assert_eq!(baseline.pointer("/policy/policy/bands/0/point").and_then(Value::as_f64), Some(1.0000000000000014));
+    let baseline = stored_baseline(
+        "binary64",
+        &input.to_string().replace(&format!("\"{POINT}\""), POINT),
+    );
+    assert_eq!(
+        baseline
+            .pointer("/policy/policy/bands/0/point")
+            .and_then(Value::as_f64),
+        Some(1.0000000000000014)
+    );
     input["observed_at_unix_ms"] = json!(baseline["saved_at_unix_ms"].as_u64().unwrap() + 900_000);
     input["baseline"] = baseline;
     let out = monitor(&input.to_string().replace(&format!("\"{POINT}\""), POINT)).unwrap();
@@ -140,11 +170,20 @@ fn timestamp_spellings_use_exact_unsigned_integers() {
     input["baseline"]["saved_at_unix_ms"] = json!("SAVED");
     input["observed_at_unix_ms"] = json!("OBSERVED");
     let template = input.to_string();
-    let observe = |saved, observed| monitor(&template.replace("\"SAVED\"", saved).replace("\"OBSERVED\"", observed));
+    let observe = |saved, observed| {
+        monitor(
+            &template
+                .replace("\"SAVED\"", saved)
+                .replace("\"OBSERVED\"", observed),
+        )
+    };
     for (saved, observed) in [("1e3", "901000.0"), ("1000.0", "901e3")] {
         assert_eq!(observe(saved, observed).unwrap()["result"], "grade_changed");
     }
-    assert_eq!(observe("18446744073709551615", "18446744073709551615.0").unwrap()["result"], "too_soon");
+    assert_eq!(
+        observe("18446744073709551615", "18446744073709551615.0").unwrap()["result"],
+        "too_soon"
+    );
     for (saved, observed) in [
         ("1000", "901000.00000000000000001"),
         ("1000.00000000000000001", "901000"),
@@ -152,7 +191,10 @@ fn timestamp_spellings_use_exact_unsigned_integers() {
         ("-1", "901000"),
         ("1000", "\"901000\""),
     ] {
-        assert_eq!(observe(saved, observed).unwrap_err()["error"], "invalid_input");
+        assert_eq!(
+            observe(saved, observed).unwrap_err()["error"],
+            "invalid_input"
+        );
     }
 }
 
@@ -166,10 +208,13 @@ fn tiny_credit_change_reports_grade_change_and_gpa_delta() {
     input["marks_session"]["records"][1]["XF"] = json!(2e-10);
     let out = monitor(&input.to_string()).unwrap();
     assert_eq!(out["result"], "grade_changed");
-    assert_eq!(out["diff"], json!({"added":[],"removed":[],"changed":[{
+    assert_eq!(
+        out["diff"],
+        json!({"added":[],"removed":[],"changed":[{
         "name":"Removed","score":{"baseline":90,"current":90},
         "credit":{"baseline":1e-10,"current":2e-10}
-    }],"gpa":{"baseline":3.5,"current":3.6667,"delta":0.1667}}));
+    }],"gpa":{"baseline":3.5,"current":3.6667,"delta":0.1667}})
+    );
 }
 
 #[test]
@@ -192,7 +237,11 @@ fn contradictory_pagination_cannot_report_removals() {
     ] {
         let mut contradictory = input.clone();
         *contradictory.pointer_mut(pointer).unwrap() = bad;
-        assert_eq!(monitor(&contradictory.to_string()).unwrap_err()["error"], "invalid_input", "{pointer}");
+        assert_eq!(
+            monitor(&contradictory.to_string()).unwrap_err()["error"],
+            "invalid_input",
+            "{pointer}"
+        );
     }
 }
 
@@ -200,18 +249,29 @@ fn contradictory_pagination_cannot_report_removals() {
 fn session_baseline_rejects_more_than_512_courses() {
     let mut input = monitor_input(&[], 900_000);
     let courses = input["baseline"]["courses"].as_array_mut().unwrap();
-    *courses = (0..512).map(|i| json!({"name":format!("Course {i}"),"score":80,"credit":2})).collect();
+    *courses = (0..512)
+        .map(|i| json!({"name":format!("Course {i}"),"score":80,"credit":2}))
+        .collect();
     let out = monitor(&input.to_string()).unwrap();
     assert_eq!(out["diff"]["removed"].as_array().unwrap().len(), 512);
-    input["baseline"]["courses"].as_array_mut().unwrap().push(json!({"name":"Extra","score":80,"credit":2}));
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    input["baseline"]["courses"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Extra","score":80,"credit":2}));
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
 }
 
 #[test]
 fn session_baseline_rejects_positional_policy_bands() {
     let mut input = monitor_input(&[], 900_000);
     input["baseline"]["policy"]["policy"]["bands"][0] = json!([60, 84, 3]);
-    assert_eq!(monitor(&input.to_string()).unwrap_err()["error"], "invalid_input");
+    assert_eq!(
+        monitor(&input.to_string()).unwrap_err()["error"],
+        "invalid_input"
+    );
 }
 
 #[test]
@@ -220,7 +280,11 @@ fn session_baseline_rejects_conflicting_inner_provenance() {
     for field in ["id", "source"] {
         let mut conflicting = input.clone();
         conflicting["baseline"]["policy"]["policy"][field] = json!("different");
-        assert_eq!(monitor(&conflicting.to_string()).unwrap_err()["error"], "invalid_input", "{field}");
+        assert_eq!(
+            monitor(&conflicting.to_string()).unwrap_err()["error"],
+            "invalid_input",
+            "{field}"
+        );
     }
 }
 
@@ -228,15 +292,30 @@ fn session_baseline_rejects_conflicting_inner_provenance() {
 fn monitor_schema_describes_baseline_and_diff_members() {
     let schema = buaa_cli::marks::schema();
     let baseline = &schema["monitor"]["input"]["properties"]["baseline"]["properties"];
-    assert_eq!(baseline["policy"]["required"], json!(["id", "source", "policy"]));
-    assert_eq!(baseline["policy"]["properties"]["policy"]["required"], json!(["kind", "pass_min"]));
+    assert_eq!(
+        baseline["policy"]["required"],
+        json!(["id", "source", "policy"])
+    );
+    assert_eq!(
+        baseline["policy"]["properties"]["policy"]["required"],
+        json!(["kind", "pass_min"])
+    );
     assert_eq!(baseline["courses"]["maxItems"], 512);
-    assert_eq!(baseline["courses"]["items"]["required"], json!(["name", "score", "credit"]));
+    assert_eq!(
+        baseline["courses"]["items"]["required"],
+        json!(["name", "score", "credit"])
+    );
     let diff = &schema["monitor"]["output"]["properties"]["diff"]["properties"];
     for field in ["added", "removed", "changed"] {
         assert_eq!(diff[field]["type"], "array");
     }
-    assert_eq!(diff["changed"]["items"]["required"], json!(["name", "score", "credit"]));
+    assert_eq!(
+        diff["changed"]["items"]["required"],
+        json!(["name", "score", "credit"])
+    );
     assert_eq!(diff["gpa"]["type"], "object");
-    assert_eq!(diff["gpa"]["required"], json!(["baseline", "current", "delta"]));
+    assert_eq!(
+        diff["gpa"]["required"],
+        json!(["baseline", "current", "delta"])
+    );
 }

@@ -8,8 +8,8 @@ use super::{
     ArticleDocument, ListQuery, ListingDocument, ListingEntry, MAX_ENTRIES, MAX_HREF, MAX_TEXT,
     advertised_page_url_document, article_body, bind_college_board, college_directory_attribution,
     college_html, describe_college_surface, element_text, entry_in_scope, failed_contract,
-    inert_element, invalid_article, invalid_list, is_http,
-    is_safe_public_fallback_document, parse_iso_date, retrieval, unavailable,
+    inert_element, invalid_article, invalid_list, is_http, is_safe_public_fallback_document,
+    parse_iso_date, retrieval, unavailable,
 };
 use crate::net::{
     ArchiveClient, CacheMode, Error, YQGDXY_NOTICES_URL, YQGDXY_ROOT_URL, yqgdxy_path_allowed,
@@ -209,11 +209,7 @@ fn known_token_prefix(source: &str) -> bool {
             .take_while(|c| c.is_ascii_digit())
             .count();
         let tail = at + 3 + digits;
-        if digits >= 4
-            && tail < bytes.len()
-            && bytes[tail] == b'-'
-            && token_run(tail + 1) >= 8
-        {
+        if digits >= 4 && tail < bytes.len() && bytes[tail] == b'-' && token_run(tail + 1) >= 8 {
             return true;
         }
     }
@@ -279,16 +275,12 @@ fn credential_construct(source: &str) -> bool {
                     if credentialish_assignment(key, rest) {
                         return true;
                     }
-                } else if source[key_end..at]
-                    .bytes()
-                    .all(|b| b.is_ascii_whitespace())
+                } else if source[key_end..at].bytes().all(|b| b.is_ascii_whitespace())
                     && credentialish_key(key)
                     && rest
                         .chars()
                         .next()
-                        .is_some_and(|c| {
-                            c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '[')
-                        })
+                        .is_some_and(|c| c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '['))
                 {
                     return true;
                 }
@@ -333,8 +325,7 @@ fn export_safe_body(bytes: &[u8]) -> bool {
         return false;
     };
     if credential_construct(source)
-        || decode_numeric_entities(source)
-            .is_some_and(|decoded| credential_construct(&decoded))
+        || decode_numeric_entities(source).is_some_and(|decoded| credential_construct(&decoded))
     {
         return false;
     }
@@ -423,15 +414,15 @@ pub(super) fn surface(mode: CacheMode, page: &str) -> Result<Value, Error> {
         )?;
     }
     let target = Url::parse(raw).map_err(|_| unavailable())?;
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            describe_college_surface(response, "yqgdxy", attribution)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| describe_college_surface(response, "yqgdxy", attribution),
+        )
 }
 
 /// Parse the source-ordered `nymain/ny-right/text-list` view.
@@ -577,60 +568,62 @@ pub(super) fn list(mode: CacheMode, query: &ListQuery) -> Result<Value, Error> {
         &mut attribution,
     )?;
     let target = listing_url(&client, page)?;
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            let html = college_html(response)?;
-            let document = match parse_listing(&html, &target) {
-                Ok(document) => document,
-                Err(_) if is_safe_public_fallback_document(response, &html) => {
-                    let mut value = html_fallback(
-                        response,
-                        "announcements_list",
-                        "yqgdxy",
-                        "yqgdxy_listing_selector_contract",
-                    );
-                    value["category"] = json!("tzgg");
-                    value["page"] = json!(page);
-                    return Ok(value);
-                }
-                Err(error) => return Err(error),
-            };
-            super::refuse_unsafe_listing(response, &html)?;
-            let entries: Vec<_> = document
-                .entries
-                .iter()
-                .filter(|entry| entry_in_scope(entry, &since, &until, &query.r#match))
-                .collect();
-            Ok(json!({
-                "schema_version":1,
-                "type":"announcements_list",
-                "result":"listing_snapshot",
-                "publisher":PUBLISHER,
-                "college":"yqgdxy",
-                "category":"tzgg",
-                "listing_label":"通知公告",
-                "page":page,
-                "document_title":document.title,
-                "filters":{"since":since,"until":until,"match":query.r#match},
-                "entries":entries,
-                "entry_count":entries.len(),
-                "directory_attribution":attribution,
-                "completeness":{
-                    "scope":"single_college_selected_page",
-                    "pagination":"source_advertised_ordinal_only; no automatic traversal",
-                    "other_colleges":"not_covered",
-                    "dates":"source YYYY-MM-DD; missing, invalid or ambiguous stays null",
-                    "summaries":"not supplied by this source view; not reconstructed",
-                    "external_links":"retained listing references only; never fetched"
-                },
-                "retrieval":retrieval(response)
-            }))
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| {
+                let html = college_html(response)?;
+                let document = match parse_listing(&html, &target) {
+                    Ok(document) => document,
+                    Err(_) if is_safe_public_fallback_document(response, &html) => {
+                        let mut value = html_fallback(
+                            response,
+                            "announcements_list",
+                            "yqgdxy",
+                            "yqgdxy_listing_selector_contract",
+                        );
+                        value["category"] = json!("tzgg");
+                        value["page"] = json!(page);
+                        return Ok(value);
+                    }
+                    Err(error) => return Err(error),
+                };
+                super::refuse_unsafe_listing(response, &html)?;
+                let entries: Vec<_> = document
+                    .entries
+                    .iter()
+                    .filter(|entry| entry_in_scope(entry, &since, &until, &query.r#match))
+                    .collect();
+                Ok(json!({
+                    "schema_version":1,
+                    "type":"announcements_list",
+                    "result":"listing_snapshot",
+                    "publisher":PUBLISHER,
+                    "college":"yqgdxy",
+                    "category":"tzgg",
+                    "listing_label":"通知公告",
+                    "page":page,
+                    "document_title":document.title,
+                    "filters":{"since":since,"until":until,"match":query.r#match},
+                    "entries":entries,
+                    "entry_count":entries.len(),
+                    "directory_attribution":attribution,
+                    "completeness":{
+                        "scope":"single_college_selected_page",
+                        "pagination":"source_advertised_ordinal_only; no automatic traversal",
+                        "other_colleges":"not_covered",
+                        "dates":"source YYYY-MM-DD; missing, invalid or ambiguous stays null",
+                        "summaries":"not supplied by this source view; not reconstructed",
+                        "external_links":"retained listing references only; never fetched"
+                    },
+                    "retrieval":retrieval(response)
+                }))
+            },
+        )
 }
 
 pub(super) fn article(mode: CacheMode, raw: &str, source_page: u32) -> Result<Value, Error> {
@@ -706,30 +699,32 @@ pub(crate) fn article_with_client(
             },
         ));
     }
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            let html = college_html(response)?;
-            let mut output = match normalize(response, &html) {
-                Ok(value) => value,
-                Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
-                    response,
-                    "announcements_article",
-                    "yqgdxy",
-                    "yqgdxy_article_selector_contract",
-                ),
-                Err(error) => return Err(error),
-            };
-            output["publisher"] = json!(PUBLISHER);
-            output["college"] = json!("yqgdxy");
-            output["directory_attribution"] = attribution;
-            output["source_listing"] = listing;
-            Ok(output)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| {
+                let html = college_html(response)?;
+                let mut output = match normalize(response, &html) {
+                    Ok(value) => value,
+                    Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
+                        response,
+                        "announcements_article",
+                        "yqgdxy",
+                        "yqgdxy_article_selector_contract",
+                    ),
+                    Err(error) => return Err(error),
+                };
+                output["publisher"] = json!(PUBLISHER);
+                output["college"] = json!("yqgdxy");
+                output["directory_attribution"] = attribution;
+                output["source_listing"] = listing;
+                Ok(output)
+            },
+        )
 }
 
 fn normalize(response: &crate::net::Response, document: &Html) -> Result<Value, Error> {
@@ -1161,7 +1156,10 @@ mod tests {
                 "yqgdxy",
                 "yqgdxy_listing_selector_contract",
             );
-            assert!(output["raw_html"].is_null(), "{whitespace:?} gap must withhold");
+            assert!(
+                output["raw_html"].is_null(),
+                "{whitespace:?} gap must withhold"
+            );
         }
     }
 }

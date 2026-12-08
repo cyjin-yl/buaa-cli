@@ -1931,9 +1931,9 @@ fn cross_referenced_candidate(
             let Some(url) = pull_request.get("url").and_then(Value::as_str) else {
                 return Err(());
             };
-            return parse_pr_identity(url)
+            parse_pr_identity(url)
                 .map(CrossReference::Resolved)
-                .ok_or(());
+                .ok_or(())
         }
         Some(Value::Null) => Ok(CrossReference::Unresolved),
         None => Ok(CrossReference::NotLinked),
@@ -2030,12 +2030,9 @@ fn analyze_link(
     }
     let mut open = false;
     for candidate in &candidates {
-        match pull_request_state(reader, candidate)? {
-            true => {
-                open = true;
-                break;
-            }
-            false => {}
+        if pull_request_state(reader, candidate)? {
+            open = true;
+            break;
         }
     }
     if open {
@@ -2850,7 +2847,10 @@ impl LifecycleRequest {
             }
             LifecycleStep::Review => {
                 if self.head.as_deref().is_none_or(|head| !valid_head(head))
-                    || self.reviewer.as_deref().is_none_or(|who| !valid_identity(who))
+                    || self
+                        .reviewer
+                        .as_deref()
+                        .is_none_or(|who| !valid_identity(who))
                 {
                     return Err(invalid_lifecycle_input());
                 }
@@ -3094,7 +3094,7 @@ mod tests {
                 .unwrap();
             let state = governor.status().unwrap();
             assert!(state.cooldown_wait > std::time::Duration::from_secs(1700));
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             assert!(
                 governor
                     .try_acquire(crate::governor::RequestKind::Interactive)

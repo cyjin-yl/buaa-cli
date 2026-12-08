@@ -3,8 +3,8 @@ use super::{
     ArticleDocument, ListQuery, ListingDocument, ListingEntry, MAX_ENTRIES, MAX_HREF, MAX_TEXT,
     advertised_page_url, article_body, article_output, bind_college_board,
     college_directory_attribution, college_html, describe_college_surface, element_text,
-    entry_in_scope, failed_contract, invalid_article, invalid_list, is_http, parse_iso_date,
-    is_safe_public_fallback_document, retrieval, unavailable,
+    entry_in_scope, failed_contract, invalid_article, invalid_list, is_http,
+    is_safe_public_fallback_document, parse_iso_date, retrieval, unavailable,
 };
 use crate::net::{
     ArchiveClient, CacheMode, Error, Response, SHENYUAN_NOTICES_URL, SHENYUAN_ROOT_URL,
@@ -204,11 +204,7 @@ fn known_token_prefix(source: &str) -> bool {
             .take_while(|c| c.is_ascii_digit())
             .count();
         let tail = at + 3 + digits;
-        if digits >= 4
-            && tail < bytes.len()
-            && bytes[tail] == b'-'
-            && token_run(tail + 1) >= 8
-        {
+        if digits >= 4 && tail < bytes.len() && bytes[tail] == b'-' && token_run(tail + 1) >= 8 {
             return true;
         }
     }
@@ -274,16 +270,12 @@ fn credential_construct(source: &str) -> bool {
                     if credentialish_assignment(key, rest) {
                         return true;
                     }
-                } else if source[key_end..at]
-                    .bytes()
-                    .all(|b| b.is_ascii_whitespace())
+                } else if source[key_end..at].bytes().all(|b| b.is_ascii_whitespace())
                     && credentialish_key(key)
                     && rest
                         .chars()
                         .next()
-                        .is_some_and(|c| {
-                            c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '[')
-                        })
+                        .is_some_and(|c| c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '['))
                 {
                     return true;
                 }
@@ -328,8 +320,7 @@ fn export_safe_body(bytes: &[u8]) -> bool {
         return false;
     };
     if credential_construct(source)
-        || decode_numeric_entities(source)
-            .is_some_and(|decoded| credential_construct(&decoded))
+        || decode_numeric_entities(source).is_some_and(|decoded| credential_construct(&decoded))
     {
         return false;
     }
@@ -424,15 +415,15 @@ pub(super) fn surface(mode: CacheMode, page: &str) -> Result<Value, Error> {
         )?;
     }
     let target = Url::parse(raw).map_err(|_| unavailable())?;
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            describe_college_surface(response, "shenyuan", attribution)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| describe_college_surface(response, "shenyuan", attribution),
+        )
 }
 
 fn parse_listing(document: &Html, base: &Url) -> Result<ListingDocument, Error> {
@@ -682,30 +673,32 @@ pub(crate) fn article_with_client(
             },
         ));
     }
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            let html = college_html(response)?;
-            let mut output = match normalize(response, &html) {
-                Ok(value) => value,
-                Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
-                    response,
-                    "announcements_article",
-                    "shenyuan",
-                    "shenyuan_article_selector_contract",
-                ),
-                Err(error) => return Err(error),
-            };
-            output["publisher"] = json!(PUBLISHER);
-            output["college"] = json!("shenyuan");
-            output["directory_attribution"] = attribution;
-            output["source_listing"] = listing;
-            Ok(output)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| {
+                let html = college_html(response)?;
+                let mut output = match normalize(response, &html) {
+                    Ok(value) => value,
+                    Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
+                        response,
+                        "announcements_article",
+                        "shenyuan",
+                        "shenyuan_article_selector_contract",
+                    ),
+                    Err(error) => return Err(error),
+                };
+                output["publisher"] = json!(PUBLISHER);
+                output["college"] = json!("shenyuan");
+                output["directory_attribution"] = attribution;
+                output["source_listing"] = listing;
+                Ok(output)
+            },
+        )
 }
 
 fn normalize(response: &Response, document: &Html) -> Result<Value, Error> {
@@ -805,9 +798,9 @@ fn normalize(response: &Response, document: &Html) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::CacheStatus;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use crate::net::CacheStatus;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
@@ -939,9 +932,7 @@ mod tests {
         const DRIFTED: &str = r#"<title>通知公告</title><section class="n_zhuanti"><div id="tab_a2"><ul class="list_box_03s"><li><a class="a" href="../info/1083/42.htm"><div class="time"><h3>29</h3><h6>2024-02</h6></div><div class="con"><h5>Fixture notice</h5></div></a></li></ul></div></section>"#;
         let source = listing_response(DRIFTED);
         let document = college_html(&source).unwrap();
-        assert!(
-            parse_listing(&document, &Url::parse(SHENYUAN_NOTICES_URL).unwrap()).is_err()
-        );
+        assert!(parse_listing(&document, &Url::parse(SHENYUAN_NOTICES_URL).unwrap()).is_err());
         assert!(super::super::is_safe_public_fallback(&source));
         let evidence = super::html_fallback(
             &source,
@@ -1035,9 +1026,7 @@ mod tests {
         const MARKED: &str = r#"<title>通知公告</title><script>window.session = {"csrf_token":"synthetic-fixture","id_token":"synthetic-fixture"};</script><section class="n_zhuanti"><div id="tab_a2"><ul class="list_box_03s"><li><a class="a" href="../info/1083/42.htm">Fixture</a></li></ul></div></section>"#;
         let source = listing_response(MARKED);
         let document = college_html(&source).unwrap();
-        assert!(
-            parse_listing(&document, &Url::parse(SHENYUAN_NOTICES_URL).unwrap()).is_err()
-        );
+        assert!(parse_listing(&document, &Url::parse(SHENYUAN_NOTICES_URL).unwrap()).is_err());
         assert!(super::super::is_safe_public_fallback(&source));
         let evidence = super::html_fallback(
             &source,
@@ -1127,7 +1116,6 @@ mod tests {
         );
         assert!(evidence["raw_html"].is_null());
 
-
         const COMPACT: &str = r#"<title>通知公告</title><section class="n_zhuanti"><div id="tab_a2"><ul class="list_box_03s"><li><a class="a" href="../info/1083/42.htm">Fixture</a></li></ul></div></section><script>var s = {token:"x"};</script>"#;
         let compact = super::html_fallback(
             &listing_response(COMPACT),
@@ -1148,7 +1136,10 @@ mod tests {
                 "shenyuan",
                 "shenyuan_listing_selector_contract",
             );
-            assert!(output["raw_html"].is_null(), "{whitespace:?} gap must withhold");
+            assert!(
+                output["raw_html"].is_null(),
+                "{whitespace:?} gap must withhold"
+            );
         }
     }
 }

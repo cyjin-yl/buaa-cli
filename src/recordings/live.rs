@@ -21,12 +21,12 @@
 //! reported, but no transport or host allowlist is admitted here, so the plan
 //! is non-executable and disabled by default.
 use super::replay::{Player, build_argv, run_player_bounded, spawn_sandboxed_player};
+use crate::governor::{Governor, Outcome, RequestKind};
 use crate::net::Error;
 use crate::recordings::session::http_client;
-use crate::governor::{Governor, RequestKind, Outcome};
-use sha2::{Digest, Sha256};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use url::Url;
@@ -378,7 +378,7 @@ fn carries_credential_material(value: &str) -> bool {
     ];
     MARKERS
         .iter()
-        .any(|marker| contains_ascii_ignore_case(value, *marker))
+        .any(|marker| contains_ascii_ignore_case(value, marker))
 }
 
 /// Admit exactly the URL the caller supplied. A parsed alias would bind a
@@ -677,9 +677,11 @@ fn assess(request: &LiveInput) -> Result<Assessment, Error> {
                 .playlist
                 .as_ref()
                 .is_some_and(|playlist| playlist.live)
-            && allowlist
-                .as_ref()
-                .is_some_and(|hosts| hosts.iter().any(|entry| Some(entry.as_str()) == allowlist_host.as_deref())),
+            && allowlist.as_ref().is_some_and(|hosts| {
+                hosts
+                    .iter()
+                    .any(|entry| Some(entry.as_str()) == allowlist_host.as_deref())
+            }),
         ..transport
     };
 
@@ -982,6 +984,7 @@ fn transport_receipt(assessment: &Assessment, observation: &Value) -> Value {
 /// decoder inspects it. A cooldown or an exhausted attempt count ends the
 /// loop with no automatic retry; a host not in the reviewed allowlist is
 /// refused before any request is sent.
+#[allow(clippy::too_many_arguments)]
 fn governed_live_transport(
     client: &reqwest::blocking::Client,
     governor: &Governor,
@@ -1009,7 +1012,9 @@ fn governed_live_transport(
     let mut attempts = 0u64;
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) || attempts >= re_read_attempts {
-            lease.finish(Outcome::Success).map_err(|_| transport_unavailable())?;
+            lease
+                .finish(Outcome::Success)
+                .map_err(|_| transport_unavailable())?;
             break;
         }
         let mut status: Option<u16> = None;
@@ -1064,7 +1069,10 @@ fn governed_live_transport(
                 let ambiguous = {
                     let all = response.headers().get_all(reqwest::header::CONTENT_TYPE);
                     let mut values = all.iter();
-                    let first = values.next().and_then(|value| value.to_str().ok()).map(str::to_owned);
+                    let first = values
+                        .next()
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
                     match first {
                         Some(first) => values.any(|value| match value.to_str() {
                             Ok(value) => !value.trim().eq_ignore_ascii_case(first.trim()),
@@ -1073,7 +1081,9 @@ fn governed_live_transport(
                         None => false,
                     }
                 };
-                if !ambiguous && (content_type.contains("m3u8") || content_type.contains("vnd.apple.mpegurl")) {
+                if !ambiguous
+                    && (content_type.contains("m3u8") || content_type.contains("vnd.apple.mpegurl"))
+                {
                     // `response` is owned here (it is moved out of the match arm
                     // before this read), so `bytes()` may take it.
                     match response.bytes() {
@@ -1482,12 +1492,16 @@ mod tests {
     /// each request. Serves exactly `requests` requests; the join handle
     /// yields the number of requests actually observed. The playlist host is
     /// the loopback hostname, so a reviewed allowlist listing that host is
-/// the only host this transport may read.
+    /// the only host this transport may read.
     fn loopback_playlist(
         body: Vec<u8>,
         requests: usize,
         deadline_secs: u64,
-    ) -> (reqwest::blocking::Client, String, std::thread::JoinHandle<usize>) {
+    ) -> (
+        reqwest::blocking::Client,
+        String,
+        std::thread::JoinHandle<usize>,
+    ) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         // The listener is non-blocking and the server runs to a wall-clock
@@ -1501,34 +1515,32 @@ mod tests {
             while seen < requests && std::time::Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
-                socket
-                            .set_nonblocking(false)
-                    .unwrap();
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
+                        socket.set_nonblocking(false).unwrap();
                         socket
-                    .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                             .unwrap();
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0u8; 1];
+                        socket
+                            .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                            .unwrap();
+                        let mut request = Vec::new();
+                        while !request.ends_with(b"\r\n\r\n") {
+                            let mut byte = [0u8; 1];
                             if socket.read(&mut byte).unwrap_or(0) != 1 {
                                 break;
-                    }
-                    request.push(byte[0]);
-                    if request.len() > 16 * 1024 {
+                            }
+                            request.push(byte[0]);
+                            if request.len() > 16 * 1024 {
                                 break;
-                    }
-                }
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                if socket.write_all(reply.as_bytes()).is_ok() {
-                    let _ = socket.write_all(&body);
-                    seen += 1;
-                }
+                            }
+                        }
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        if socket.write_all(reply.as_bytes()).is_ok() {
+                            let _ = socket.write_all(&body);
+                            seen += 1;
+                        }
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }
@@ -1987,16 +1999,22 @@ mod tests {
             blocked_props["bounded_fetch"]["properties"]["enabled_by_default"]["const"],
             false
         );
+        assert_eq!(blocked_props["blocked_reasons"]["items"]["type"], "string");
         assert_eq!(
-            blocked_props["blocked_reasons"]["items"]["type"],
-            "string"
+            blocked_props["player_binding"]["properties"]["player"]["enum"],
+            json!(["mpv", "vlc", ""])
         );
-        assert_eq!(blocked_props["player_binding"]["properties"]["player"]["enum"], json!(["mpv","vlc",""]));
         let player_bound = &schema["output"]["oneOf"][1];
         assert_eq!(player_bound["properties"]["player_started"]["const"], true);
         assert_eq!(player_bound["properties"]["network_access"]["const"], true);
-        assert_eq!(player_bound["properties"]["credentials_read"]["const"], false);
-        assert_eq!(player_bound["properties"]["result"]["enum"], json!(["completed","stopped_by_bound","stopped_by_stop","failed"]));
+        assert_eq!(
+            player_bound["properties"]["credentials_read"]["const"],
+            false
+        );
+        assert_eq!(
+            player_bound["properties"]["result"]["enum"],
+            json!(["completed", "stopped_by_bound", "stopped_by_stop", "failed"])
+        );
         assert_eq!(schema["input"]["additionalProperties"], false);
         assert_eq!(schema["input"]["required"], json!(["authorized"]));
         assert_eq!(
@@ -2062,8 +2080,11 @@ mod tests {
         assert_eq!(mpv[0], "--no-terminal");
         assert!(mpv.iter().any(|arg| arg == "--ytdl=no"));
         assert_eq!(mpv.last().unwrap(), PLAYLIST);
-        assert!(mpv.iter().all(|arg| !arg.contains("://") || arg == PLAYLIST),
-            "mpv argv leaked a URL other than the admitted playlist: {mpv:?}");
+        assert!(
+            mpv.iter()
+                .all(|arg| !arg.contains("://") || arg == PLAYLIST),
+            "mpv argv leaked a URL other than the admitted playlist: {mpv:?}"
+        );
         assert!(vlc.iter().any(|arg| arg == "--play-and-exit"));
         assert_eq!(vlc.last().unwrap(), PLAYLIST);
         // Headless mode selects the null/dummy sinks.
@@ -2072,10 +2093,24 @@ mod tests {
         assert!(mpv_headless.iter().any(|arg| arg == "--ao=null"));
         // A supplied subtitle file and its per-player demuxer/type stay in the
         // same reviewed argv.
-        let mpv_sub = build_argv(Player::Mpv, PLAYLIST, Some("/dev/null"), Some(SubtitleFormat::Srt), 0, false);
+        let mpv_sub = build_argv(
+            Player::Mpv,
+            PLAYLIST,
+            Some("/dev/null"),
+            Some(SubtitleFormat::Srt),
+            0,
+            false,
+        );
         assert!(mpv_sub.iter().any(|arg| arg == "--sub-demuxer=srt"));
         assert!(mpv_sub.iter().any(|arg| arg == "--sub-file=/dev/null"));
-        let vlc_sub = build_argv(Player::Vlc, PLAYLIST, Some("/dev/null"), Some(SubtitleFormat::Vtt), 0, false);
+        let vlc_sub = build_argv(
+            Player::Vlc,
+            PLAYLIST,
+            Some("/dev/null"),
+            Some(SubtitleFormat::Vtt),
+            0,
+            false,
+        );
         assert!(vlc_sub.iter().any(|arg| arg == "--sub-type=auto"));
     }
 
@@ -2176,7 +2211,10 @@ mod tests {
         assert_eq!(server.join().unwrap(), 1);
         let text = receipt.to_string();
         assert!(!text.contains(&address), "receipt echoed the loopback host");
-        assert!(!text.contains(&digest), "receipt echoed the supplied digest");
+        assert!(
+            !text.contains(&digest),
+            "receipt echoed the supplied digest"
+        );
         assert!(!text.contains("seg-0.ts"), "receipt echoed a segment");
     }
 
@@ -2188,7 +2226,7 @@ mod tests {
         // read; re-read pacing is proven separately.
         let body = ongoing_playlist();
         let (client, address, server) = loopback_playlist(body, 1, 2);
-        let error = drive_transport(&client, &address, &HASH_A, 1)
+        let error = drive_transport(&client, &address, HASH_A, 1)
             .expect_err("a mismatching digest must not admit a read");
         assert_eq!(error.code, "unavailable");
         assert_eq!(server.join().unwrap(), 1);
@@ -2251,7 +2289,11 @@ mod tests {
 
     /// The transport receipt built directly from an observation, for tests
     /// that drive the governed read without the full online entry.
-    fn transport_receipt_for_test(observation: &Value, executable: bool, re_read_attempts: u64) -> Value {
+    fn transport_receipt_for_test(
+        observation: &Value,
+        executable: bool,
+        re_read_attempts: u64,
+    ) -> Value {
         let assessment = assess(&LiveInput {
             authorized: true,
             player: None,
@@ -2276,4 +2318,4 @@ mod tests {
         .unwrap();
         transport_receipt(&assessment, observation)
     }
-    }
+}

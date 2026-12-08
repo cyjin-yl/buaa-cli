@@ -19,7 +19,12 @@ fn poll(input: &str, online: bool) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
@@ -54,7 +59,10 @@ impl Drop for PollFiles {
 
 #[test]
 fn identical_binary64_threshold_crosses_after_persistence() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let meter = format!("Test-{}-{nonce}", std::process::id());
     let key = serde_json::to_vec(&["Synthetic", "101", &meter]).unwrap();
     let hash = format!("{:x}", Sha256::digest(key));
@@ -64,20 +72,31 @@ fn identical_binary64_threshold_crosses_after_persistence() {
     let mut found = std::ptr::null_mut();
     // SAFETY: the writable storage remains live until the home is copied.
     let account = unsafe {
-        assert_eq!(libc::getpwuid_r(libc::geteuid(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found), 0);
+        assert_eq!(
+            libc::getpwuid_r(
+                libc::geteuid(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found
+            ),
+            0
+        );
         assert!(!found.is_null());
         CStr::from_ptr((*found).pw_dir)
     };
-    let directory = std::path::Path::new(OsStr::from_bytes(account.to_bytes()))
-        .join(".buaa-cli-electricity");
-    let _files = PollFiles(["json", "lock"].map(|extension| {
-        directory.join(format!("state-{hash}.{extension}"))
-    }));
+    let directory =
+        std::path::Path::new(OsStr::from_bytes(account.to_bytes())).join(".buaa-cli-electricity");
+    let _files = PollFiles(
+        ["json", "lock"].map(|extension| directory.join(format!("state-{hash}.{extension}"))),
+    );
 
     let binding = json!({"building":"Synthetic", "room":"101", "meter_no":meter});
-    let request = |balance, timestamp| format!(
-        r#"{{"operation":"poll","binding":{binding},"authorization_confirmed":true,"balance_kwh":{balance},"threshold_kwh":1.0000000000000014,"observed_at_unix_ms":{timestamp}}}"#
-    );
+    let request = |balance, timestamp| {
+        format!(
+            r#"{{"operation":"poll","binding":{binding},"authorization_confirmed":true,"balance_kwh":{balance},"threshold_kwh":1.0000000000000014,"observed_at_unix_ms":{timestamp}}}"#
+        )
+    };
     let baseline = poll(&request(2, 1_000_000), false);
     assert!(baseline["alert"]["transition"].is_null());
     let crossing = poll(&request(0, 1_900_000), false);

@@ -229,9 +229,7 @@ impl DocumentKind {
     pub(crate) fn media_type(self) -> &'static str {
         match self {
             Self::Pdf => "application/pdf",
-            Self::Docx => {
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            }
+            Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             Self::Pptx => {
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -346,7 +344,11 @@ pub(crate) fn validate_text_document(response: &Response) -> Result<DocumentVali
         "declared text document lacks reviewed plain-text MIME",
     )?;
     let text = std::str::from_utf8(&response.body).map_err(|_| {
-        failed_contract("declared text document is not valid UTF-8", file!(), line!())
+        failed_contract(
+            "declared text document is not valid UTF-8",
+            file!(),
+            line!(),
+        )
     })?;
     if response.body.contains(&0) {
         return Err(failed_contract(
@@ -660,7 +662,10 @@ mod tests {
     #[test]
     fn declarations_keep_existing_byte_depth_and_call_limits() {
         let call = r#"showVsbpdfIframe("/__local/original.pdf");"#;
-        assert_eq!(declarations(&call.repeat(MAX_CALLS)).unwrap().len(), MAX_CALLS);
+        assert_eq!(
+            declarations(&call.repeat(MAX_CALLS)).unwrap().len(),
+            MAX_CALLS
+        );
         assert!(declarations(&call.repeat(MAX_CALLS + 1)).is_err());
         let bounded = format!("{}{call}", " ".repeat(MAX_SCRIPT_BYTES - call.len()));
         assert_eq!(declarations(&bounded).unwrap().len(), 1);
@@ -696,7 +701,11 @@ mod tests {
                 "unavailable"
             );
         }
-        for body in ["<html>Not a document</html>", "%PDF-1.7\ntruncated", "%%EOF"] {
+        for body in [
+            "<html>Not a document</html>",
+            "%PDF-1.7\ntruncated",
+            "%%EOF",
+        ] {
             assert_eq!(
                 validate_pdf(&response(body.as_bytes(), Some("application/pdf")))
                     .unwrap_err()
@@ -776,10 +785,7 @@ mod tests {
             let admitted = validate_zip_document(kind, &response(&zip, Some(media))).unwrap();
             assert_eq!(admitted.kind, kind);
             assert_eq!(admitted.byte_shape["zip_local_header"], true);
-            assert_eq!(
-                admitted.byte_shape["zip_central_directory_end"],
-                true
-            );
+            assert_eq!(admitted.byte_shape["zip_central_directory_end"], true);
             assert_eq!(
                 validate_zip_document(kind, &response(&zip, None))
                     .unwrap()
@@ -933,8 +939,8 @@ mod tests {
         assert_eq!(kind, DocumentKind::Docx);
         assert_eq!(target.path(), "/system/_content/download.jsp");
 
-        let (target, kind) = declared_hint_target(&hint("files/notice.pdf", "Notice"), &article)
-            .unwrap();
+        let (target, kind) =
+            declared_hint_target(&hint("files/notice.pdf", "Notice"), &article).unwrap();
         assert_eq!(kind, DocumentKind::Pdf);
         assert_eq!(
             target.as_str(),

@@ -491,8 +491,6 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.entries[0].title, "Marked source heading");
         let public_response = response(&public);
-        assert!(
-            crate::announcements::refuse_unsafe_listing(&public_response, &document).is_ok()
-        );
+        assert!(crate::announcements::refuse_unsafe_listing(&public_response, &document).is_ok());
     }
 }

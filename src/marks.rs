@@ -198,7 +198,9 @@ fn parse_policy(raw: &Value) -> Result<PolicyContext, Value> {
         }));
     }
     let mut spec_value = raw["policy"].clone();
-    if spec_value.get("bands").and_then(Value::as_array)
+    if spec_value
+        .get("bands")
+        .and_then(Value::as_array)
         .is_some_and(|bands| bands.iter().any(|band| !band.is_object()))
     {
         return Err(invalid());
@@ -298,8 +300,13 @@ fn session_records(session: &Value) -> Result<&[Value], Value> {
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
         || records.len() as u64 > MAX_SESSION_ROWS
-        || session.get("unscoped_term_row_count").and_then(Value::as_u64) != Some(0)
-        || session.get("requested_term_match_count").and_then(Value::as_u64)
+        || session
+            .get("unscoped_term_row_count")
+            .and_then(Value::as_u64)
+            != Some(0)
+        || session
+            .get("requested_term_match_count")
+            .and_then(Value::as_u64)
             != Some(records.len() as u64)
     {
         return Err(invalid());
@@ -343,19 +350,25 @@ fn consistent_pagination(session: &Value, total: u64) -> bool {
     matches(session, "declared_page_size", SESSION_PAGE_SIZE)
         && matches(session, "pages_requested", pages)
         && matches(&session["completeness"], "max_pages", MAX_SESSION_PAGES)
-        && matches(&session["completeness"], "max_source_rows", MAX_SESSION_ROWS)
+        && matches(
+            &session["completeness"],
+            "max_source_rows",
+            MAX_SESSION_ROWS,
+        )
         && session.get("page_facts").is_none_or(|facts| {
             facts.as_array().is_some_and(|facts| {
-                facts.len() as u64 == pages && facts.iter().enumerate().all(|(index, fact)| {
-                    let index = index as u64;
-                    let remaining = total - index * SESSION_PAGE_SIZE;
-                    fact["page_number"].as_u64() == Some(index + 1)
-                        && fact["requested_page_size"].as_u64() == Some(SESSION_PAGE_SIZE)
-                        && fact["declared_page_size"].as_u64() == Some(SESSION_PAGE_SIZE)
-                        && fact["declared_total"].as_u64() == Some(total)
-                        && fact["source_row_count"].as_u64() == Some(remaining.min(SESSION_PAGE_SIZE))
-                        && fact["accepted"].as_bool() == Some(true)
-                })
+                facts.len() as u64 == pages
+                    && facts.iter().enumerate().all(|(index, fact)| {
+                        let index = index as u64;
+                        let remaining = total - index * SESSION_PAGE_SIZE;
+                        fact["page_number"].as_u64() == Some(index + 1)
+                            && fact["requested_page_size"].as_u64() == Some(SESSION_PAGE_SIZE)
+                            && fact["declared_page_size"].as_u64() == Some(SESSION_PAGE_SIZE)
+                            && fact["declared_total"].as_u64() == Some(total)
+                            && fact["source_row_count"].as_u64()
+                                == Some(remaining.min(SESSION_PAGE_SIZE))
+                            && fact["accepted"].as_bool() == Some(true)
+                    })
             })
         })
 }
@@ -635,10 +648,9 @@ pub fn gpa(input: &str) -> Value {
     if let Some(baseline) = raw.get("baseline") {
         if let (Some(current_term), Some(baseline_term)) =
             (requested_term, baseline.get("requested_xnxqdm"))
+            && current_term != baseline_term
         {
-            if current_term != baseline_term {
-                return json!({"error":"invalid_input","message":"baseline requested term scope does not match current marks session"});
-            }
+            return json!({"error":"invalid_input","message":"baseline requested term scope does not match current marks session"});
         }
         let difference = diff_value(baseline, &current, &context, &courses);
         if difference.get("error").is_some() {
@@ -707,7 +719,9 @@ fn exact_timestamp(token: &RawValue) -> Option<u64> {
     digits
         .take(end)
         .chain(std::iter::repeat_n(b'0', end.saturating_sub(length)))
-        .try_fold(0u64, |n, b| n.checked_mul(10)?.checked_add(u64::from(b - b'0')))
+        .try_fold(0u64, |n, b| {
+            n.checked_mul(10)?.checked_add(u64::from(b - b'0'))
+        })
 }
 
 /// Compare a saved session baseline with a complete observation, without updating it.
@@ -732,7 +746,10 @@ pub fn monitor(input: &str) -> Result<Value, Value> {
     {
         return Err(invalid());
     }
-    let (saved, observed) = match (baseline["saved_at_unix_ms"].as_u64(), raw["observed_at_unix_ms"].as_u64()) {
+    let (saved, observed) = match (
+        baseline["saved_at_unix_ms"].as_u64(),
+        raw["observed_at_unix_ms"].as_u64(),
+    ) {
         (Some(saved), Some(observed)) => (saved, observed),
         _ => {
             #[derive(Deserialize)]
@@ -748,8 +765,10 @@ pub fn monitor(input: &str) -> Result<Value, Value> {
                 saved_at_unix_ms: &'a RawValue,
             }
             let times: Times<'_> = serde_json::from_str(input).map_err(|_| invalid())?;
-            (exact_timestamp(times.baseline.saved_at_unix_ms).ok_or_else(invalid)?,
-             exact_timestamp(times.observed_at_unix_ms).ok_or_else(invalid)?)
+            (
+                exact_timestamp(times.baseline.saved_at_unix_ms).ok_or_else(invalid)?,
+                exact_timestamp(times.observed_at_unix_ms).ok_or_else(invalid)?,
+            )
         }
     };
     let elapsed = observed.checked_sub(saved).ok_or_else(invalid)?;
@@ -765,7 +784,10 @@ pub fn monitor(input: &str) -> Result<Value, Value> {
         }
         prior[field] = outer.clone();
     }
-    if baseline["courses"].as_array().is_some_and(|rows| rows.len() as u64 > MAX_SESSION_ROWS) {
+    if baseline["courses"]
+        .as_array()
+        .is_some_and(|rows| rows.len() as u64 > MAX_SESSION_ROWS)
+    {
         return Err(invalid());
     }
     let previous = parse_policy(&json!({"policy":prior}))?;
@@ -782,7 +804,11 @@ pub fn monitor(input: &str) -> Result<Value, Value> {
         let changed = ["added", "removed", "changed"]
             .iter()
             .any(|key| diff[*key].as_array().is_some_and(|rows| !rows.is_empty()));
-        out["result"] = json!(if changed {"grade_changed"} else {"unchanged"});
+        out["result"] = json!(if changed {
+            "grade_changed"
+        } else {
+            "unchanged"
+        });
         out["diff"] = diff;
     }
     Ok(out)
@@ -824,9 +850,8 @@ fn compare_courses(
     context: &PolicyContext,
     courses: &[Course],
 ) -> Result<Value, Value> {
-    let baseline_calc = compute(context, baseline_courses).map_err(|_| {
-        json!({"error":"invalid_input","message":"baseline courses are malformed"})
-    })?;
+    let baseline_calc = compute(context, baseline_courses)
+        .map_err(|_| json!({"error":"invalid_input","message":"baseline courses are malformed"}))?;
 
     let mut baseline_by_name: BTreeMap<String, (u8, f64)> = BTreeMap::new();
     for course in baseline_courses {
@@ -1097,23 +1122,24 @@ pub fn baseline_show(path: &str) -> Value {
 
 pub fn schema() -> Value {
     let score = json!({"type":"integer","minimum":0,"maximum":100});
-    let credit = json!({"type":"number","exclusiveMinimum":0,"exclusiveMaximum":MAX_SAFE_CREDIT_TOTAL});
+    let credit =
+        json!({"type":"number","exclusiveMinimum":0,"exclusiveMaximum":MAX_SAFE_CREDIT_TOTAL});
     let gpa = json!({"type":["number","null"],"minimum":0,"maximum":5});
     let diff = json!({"type":"object","additionalProperties":false,
-        "required":["added","removed","changed","gpa"],"properties":{
-            "added":{"type":"array","items":{"type":"string"}},
-            "removed":{"type":"array","items":{"type":"string"}},
-            "changed":{"type":"array","items":{"type":"object","additionalProperties":false,
-                "required":["name","score","credit"],"properties":{
-                    "name":{"type":"string","minLength":1},
-                    "score":{"type":"object","additionalProperties":false,"required":["baseline","current"],
-                        "properties":{"baseline":score,"current":score}},
-                    "credit":{"type":"object","additionalProperties":false,"required":["baseline","current"],
-                        "properties":{"baseline":credit,"current":credit}}
-                }}},
-            "gpa":{"type":"object","additionalProperties":false,"required":["baseline","current","delta"],
-                "properties":{"baseline":gpa,"current":gpa,"delta":{"type":["number","null"],"minimum":-5,"maximum":5}}}
-        }});
+    "required":["added","removed","changed","gpa"],"properties":{
+        "added":{"type":"array","items":{"type":"string"}},
+        "removed":{"type":"array","items":{"type":"string"}},
+        "changed":{"type":"array","items":{"type":"object","additionalProperties":false,
+            "required":["name","score","credit"],"properties":{
+                "name":{"type":"string","minLength":1},
+                "score":{"type":"object","additionalProperties":false,"required":["baseline","current"],
+                    "properties":{"baseline":score,"current":score}},
+                "credit":{"type":"object","additionalProperties":false,"required":["baseline","current"],
+                    "properties":{"baseline":credit,"current":credit}}
+            }}},
+        "gpa":{"type":"object","additionalProperties":false,"required":["baseline","current","delta"],
+            "properties":{"baseline":gpa,"current":gpa,"delta":{"type":["number","null"],"minimum":-5,"maximum":5}}}
+    }});
     let session_term = json!({"type":["string","null"],"pattern":SESSION_TERM_PATTERN});
     let marks_session = json!({
         "type":"object",
@@ -1221,36 +1247,40 @@ pub fn schema() -> Value {
     }});
     let mut baseline_policy = schema["gpa"]["input"]["properties"]["policy"].clone();
     baseline_policy["required"] = json!(["kind", "pass_min"]);
-    baseline_policy["description"] = json!("Saved policy content. If inner id or source is present, it must match the outer provenance.");
+    baseline_policy["description"] = json!(
+        "Saved policy content. If inner id or source is present, it must match the outer provenance."
+    );
     let timestamp = json!({"type":"integer","minimum":0,"maximum":u64::MAX});
     let mut observed_time = timestamp.clone();
-    observed_time["description"] = json!("Caller-recorded observation time in Unix milliseconds, at or after baseline save time");
+    observed_time["description"] = json!(
+        "Caller-recorded observation time in Unix milliseconds, at or after baseline save time"
+    );
     schema["monitor"] = json!({"command":"buaa marks monitor",
-        "input":{"type":"object","additionalProperties":false,
-        "required":["policy","marks_session","baseline","observed_at_unix_ms"],"properties":{
-        "policy":schema["gpa"]["input"]["properties"]["policy"],"marks_session":marks_session,
-        "baseline":{"type":"object","description":"Stored session gpa_baseline with matching requested term",
-            "required":["schema_version","type","saved_at_unix_ms","requested_xnxqdm","policy","courses"],
-            "properties":{"schema_version":{"const":1},"type":{"const":"gpa_baseline"},
-                "saved_at_unix_ms":timestamp,"requested_xnxqdm":session_term,
-                "policy":{"type":"object","required":["id","source","policy"],"properties":{
-                    "id":{"type":"string","minLength":1},"source":{"type":"string","minLength":1},"policy":baseline_policy}},
-                "courses":{"type":"array","maxItems":MAX_SESSION_ROWS,"items":{"type":"object",
-                    "required":["name","score","credit"],"properties":{
-                        "name":{"type":"string","minLength":1},"score":score,"credit":credit,
-                        "point":{"type":"number","minimum":0,"maximum":5},"counts":{"type":"boolean"}}}}}},
-        "observed_at_unix_ms":observed_time}},
-        "output":{"type":"object","additionalProperties":false,
-            "required":["schema_version","type","result","observation","poll_floor_ms"],"properties":{
-            "schema_version":{"const":1},"type":{"const":"marks_monitor"},
-            "result":{"enum":["grade_changed","policy_changed","unchanged","too_soon"]},
-            "observation":{"enum":["complete_empty","complete_nonempty"]},"poll_floor_ms":{"const":POLL_FLOOR_MS},
-            "remaining_ms":{"type":"integer","minimum":1,"maximum":POLL_FLOOR_MS},"diff":schema["gpa"]["output"]["properties"]["diff"]},
-            "oneOf":[
-                {"properties":{"result":{"const":"too_soon"}},"required":["remaining_ms"],"not":{"required":["diff"]}},
-                {"properties":{"result":{"const":"policy_changed"}},"not":{"anyOf":[{"required":["diff"]},{"required":["remaining_ms"]}]}},
-                {"properties":{"result":{"enum":["grade_changed","unchanged"]}},"required":["diff"],"not":{"required":["remaining_ms"]}}
-            ]}});
+    "input":{"type":"object","additionalProperties":false,
+    "required":["policy","marks_session","baseline","observed_at_unix_ms"],"properties":{
+    "policy":schema["gpa"]["input"]["properties"]["policy"],"marks_session":marks_session,
+    "baseline":{"type":"object","description":"Stored session gpa_baseline with matching requested term",
+        "required":["schema_version","type","saved_at_unix_ms","requested_xnxqdm","policy","courses"],
+        "properties":{"schema_version":{"const":1},"type":{"const":"gpa_baseline"},
+            "saved_at_unix_ms":timestamp,"requested_xnxqdm":session_term,
+            "policy":{"type":"object","required":["id","source","policy"],"properties":{
+                "id":{"type":"string","minLength":1},"source":{"type":"string","minLength":1},"policy":baseline_policy}},
+            "courses":{"type":"array","maxItems":MAX_SESSION_ROWS,"items":{"type":"object",
+                "required":["name","score","credit"],"properties":{
+                    "name":{"type":"string","minLength":1},"score":score,"credit":credit,
+                    "point":{"type":"number","minimum":0,"maximum":5},"counts":{"type":"boolean"}}}}}},
+    "observed_at_unix_ms":observed_time}},
+    "output":{"type":"object","additionalProperties":false,
+        "required":["schema_version","type","result","observation","poll_floor_ms"],"properties":{
+        "schema_version":{"const":1},"type":{"const":"marks_monitor"},
+        "result":{"enum":["grade_changed","policy_changed","unchanged","too_soon"]},
+        "observation":{"enum":["complete_empty","complete_nonempty"]},"poll_floor_ms":{"const":POLL_FLOOR_MS},
+        "remaining_ms":{"type":"integer","minimum":1,"maximum":POLL_FLOOR_MS},"diff":schema["gpa"]["output"]["properties"]["diff"]},
+        "oneOf":[
+            {"properties":{"result":{"const":"too_soon"}},"required":["remaining_ms"],"not":{"required":["diff"]}},
+            {"properties":{"result":{"const":"policy_changed"}},"not":{"anyOf":[{"required":["diff"]},{"required":["remaining_ms"]}]}},
+            {"properties":{"result":{"enum":["grade_changed","unchanged"]}},"required":["diff"],"not":{"required":["remaining_ms"]}}
+        ]}});
     schema
 }
 
@@ -1373,7 +1403,10 @@ mod tests {
         input["courses"] = json!([]);
         assert_eq!(gpa(&input.to_string())["error"], "invalid_input");
         let without_selection = json!({"policy": input["policy"]});
-        assert_eq!(gpa(&without_selection.to_string())["error"], "invalid_input");
+        assert_eq!(
+            gpa(&without_selection.to_string())["error"],
+            "invalid_input"
+        );
         for (pointer, value) in [
             ("/completeness/complete", json!(false)),
             ("/declared_total", json!(4)),

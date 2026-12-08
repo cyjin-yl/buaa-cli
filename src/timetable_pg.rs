@@ -12,10 +12,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const TERM_URL: &str =
-    "https://gsmis.buaa.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do";
-pub const TIMETABLE_URL: &str =
-    "https://gsmis.buaa.edu.cn/gsapp/sys/wdkbapp/bykb/loadXskbData.do";
+pub const TERM_URL: &str = "https://gsmis.buaa.edu.cn/gsapp/sys/wdkbapp/modules/xskcb/kfdxnxqcx.do";
+pub const TIMETABLE_URL: &str = "https://gsmis.buaa.edu.cn/gsapp/sys/wdkbapp/bykb/loadXskbData.do";
 
 const MAX_WEEKS: usize = 104;
 const MAX_PERIOD: u64 = 64;
@@ -115,11 +113,7 @@ fn text(value: &Value, path: &str) -> Result<String, ParseError> {
     }
 }
 
-fn text_field(
-    object: &Map<String, Value>,
-    key: &str,
-    path: &str,
-) -> Result<String, ParseError> {
+fn text_field(object: &Map<String, Value>, key: &str, path: &str) -> Result<String, ParseError> {
     text(required(object, key, path)?, path)
 }
 
@@ -151,11 +145,7 @@ fn unsigned(value: &Value, path: &str) -> Result<u64, ParseError> {
     }
 }
 
-fn unsigned_field(
-    object: &Map<String, Value>,
-    key: &str,
-    path: &str,
-) -> Result<u64, ParseError> {
+fn unsigned_field(object: &Map<String, Value>, key: &str, path: &str) -> Result<u64, ParseError> {
     unsigned(required(object, key, path)?, path)
 }
 
@@ -228,10 +218,7 @@ fn week_runs(bitmap: &str) -> Vec<WeekRun> {
     let mut index = 0;
     while index < weeks.len() {
         let start = weeks[index];
-        let step = weeks
-            .get(index + 1)
-            .map(|next| next - start)
-            .unwrap_or(0);
+        let step = weeks.get(index + 1).map(|next| next - start).unwrap_or(0);
         if !matches!(step, 1 | 2) {
             runs.push(WeekRun {
                 start,
@@ -279,11 +266,7 @@ fn terms_inner(body: &str) -> Result<Vec<Term>, ParseError> {
     let datas = object_field(root, "datas", "response.datas")?;
     let data = object_field(datas, "kfdxnxqcx", "response.datas.kfdxnxqcx")?;
     let rows = array_field(data, "rows", "response.datas.kfdxnxqcx.rows")?;
-    let total = unsigned_field(
-        data,
-        "totalSize",
-        "response.datas.kfdxnxqcx.totalSize",
-    )?;
+    let total = unsigned_field(data, "totalSize", "response.datas.kfdxnxqcx.totalSize")?;
     if total != rows.len() as u64 {
         return Err(ParseError::new(
             "incomplete_term_list",
@@ -308,11 +291,7 @@ fn terms_inner(body: &str) -> Result<Vec<Term>, ParseError> {
                 format!("{path}.XNXQDM duplicates an earlier term"),
             ));
         }
-        let name = text_field(
-            row,
-            "XNXQDM_DISPLAY",
-            &format!("{path}.XNXQDM_DISPLAY"),
-        )?;
+        let name = text_field(row, "XNXQDM_DISPLAY", &format!("{path}.XNXQDM_DISPLAY"))?;
         terms.push(Term { code, name });
     }
     terms.sort_by(|left, right| right.code.cmp(&left.code));
@@ -459,16 +438,15 @@ fn parse_slots(root: &Map<String, Value>) -> Result<BTreeMap<(String, u32), Slot
     }
     let mut previous: Option<(&str, &Slot)> = None;
     for ((scheme, _), slot) in &slots {
-        if let Some((previous_scheme, previous_slot)) = previous {
-            if previous_scheme == scheme
-                && (slot.start_minutes < previous_slot.end_minutes
-                    || slot.end_minutes <= previous_slot.end_minutes)
-            {
-                return Err(ParseError::new(
-                    "invalid_period_time",
-                    "period times within one JCFADM must increase without overlap",
-                ));
-            }
+        if let Some((previous_scheme, previous_slot)) = previous
+            && previous_scheme == scheme
+            && (slot.start_minutes < previous_slot.end_minutes
+                || slot.end_minutes <= previous_slot.end_minutes)
+        {
+            return Err(ParseError::new(
+                "invalid_period_time",
+                "period times within one JCFADM must increase without overlap",
+            ));
         }
         previous = Some((scheme.as_str(), slot));
     }
@@ -649,12 +627,8 @@ fn timetable_inner(body: &str, term: &str) -> Result<Value, ParseError> {
         ));
     }
 
-    let weeks = rows
-        .iter()
-        .map(|row| row.bitmap.len())
-        .max()
-        .unwrap_or(0);
-    let identities: Vec<String> = rows.iter().map(|row|row_identity(term,row)).collect();
+    let weeks = rows.iter().map(|row| row.bitmap.len()).max().unwrap_or(0);
+    let identities: Vec<String> = rows.iter().map(|row| row_identity(term, row)).collect();
     let mut engine_courses = Vec::new();
     let mut engine_source_ids = Vec::new();
     for (index, row) in rows.iter().enumerate() {
@@ -789,15 +763,20 @@ pub fn check(input: &str) -> Value {
         }
     };
     let (mut output, content_type) = match input {
-        OfflineInput::Terms { response, content_type } => {
-            (parse_terms(&response), content_type)
-        }
-        OfflineInput::Timetable { response, term, content_type } => {
+        OfflineInput::Terms {
+            response,
+            content_type,
+        } => (parse_terms(&response), content_type),
+        OfflineInput::Timetable {
+            response,
+            term,
+            content_type,
+        } => {
             if !valid_term(&term) {
                 return invalid_input("timetable requires a valid term");
             }
             (parse_timetable(&response, &term), content_type)
-        },
+        }
     };
     if output["result"] == "fallback" {
         output["content_type"] = json!(content_type);
@@ -918,13 +897,23 @@ mod tests {
     #[test]
     fn source_occurrence_identity_survives_bitmap_changes_and_row_reordering() {
         fn uid(output: &Value, summary: &str, date: &str) -> String {
-            let unfolded = output["calendar"]["ics"].as_str().unwrap().replace("\r\n ", "");
+            let unfolded = output["calendar"]["ics"]
+                .as_str()
+                .unwrap()
+                .replace("\r\n ", "");
             for event in unfolded.split("BEGIN:VEVENT\r\n").skip(1) {
-                if event.lines().any(|line|line.trim_end() == format!("SUMMARY:{summary}"))
-                    && event.lines().any(|line|line.starts_with(&format!("DTSTART:{date}")))
+                if event
+                    .lines()
+                    .any(|line| line.trim_end() == format!("SUMMARY:{summary}"))
+                    && event
+                        .lines()
+                        .any(|line| line.starts_with(&format!("DTSTART:{date}")))
                 {
-                    return event.lines().find_map(|line|line.trim_end().strip_prefix("UID:"))
-                        .unwrap().to_owned();
+                    return event
+                        .lines()
+                        .find_map(|line| line.trim_end().strip_prefix("UID:"))
+                        .unwrap()
+                        .to_owned();
                 }
             }
             panic!("expected synthetic event missing");
@@ -945,26 +934,26 @@ mod tests {
 
         let before = parse_timetable(&source.to_string(), "20261");
         assert_eq!(before["result"], "parsed", "{before}");
-        let a = uid(&before,"Course A","20260929");
-        let b = uid(&before,"Course B","20260929");
-        assert_ne!(a,b);
+        let a = uid(&before, "Course A", "20260929");
+        let b = uid(&before, "Course B", "20260929");
+        assert_ne!(a, b);
 
         source["jgList"][0]["ZCBH"] = json!("1111");
         let changed = parse_timetable(&source.to_string(), "20261");
         assert_eq!(changed["result"], "parsed", "{changed}");
-        assert_eq!(uid(&changed,"Course A","20260929"),a);
-        assert_eq!(uid(&changed,"Course B","20260929"),b);
+        assert_eq!(uid(&changed, "Course A", "20260929"), a);
+        assert_eq!(uid(&changed, "Course B", "20260929"), b);
 
         source["jgList"].as_array_mut().unwrap().reverse();
         let reordered = parse_timetable(&source.to_string(), "20261");
-        assert_eq!(uid(&reordered,"Course A","20260929"),a);
-        assert_eq!(uid(&reordered,"Course B","20260929"),b);
+        assert_eq!(uid(&reordered, "Course A", "20260929"), a);
+        assert_eq!(uid(&reordered, "Course B", "20260929"), b);
 
         let duplicate = source["jgList"][0].clone();
         source["jgList"].as_array_mut().unwrap().push(duplicate);
         let rejected = parse_timetable(&source.to_string(), "20261");
-        assert_eq!(rejected["result"],"fallback");
-        assert_eq!(rejected["fallback_reason"],"ics_conversion_rejected");
+        assert_eq!(rejected["result"], "fallback");
+        assert_eq!(rejected["fallback_reason"], "ics_conversion_rejected");
     }
 
     #[test]
@@ -1033,8 +1022,17 @@ mod tests {
     #[test]
     fn error_codes_and_non_json_retain_raw_evidence() {
         for (body, term, expected_type) in [
-            (json!({"code": 1, "datas": {"kfdxnxqcx": {"totalSize": 0, "rows": []}}}).to_string(), None, "timetable_pg_terms"),
-            (json!({"code": 0, "rwList": [], "jgList": [], "jcfaList": []}).to_string(), Some("20261"), "timetable_pg"),
+            (
+                json!({"code": 1, "datas": {"kfdxnxqcx": {"totalSize": 0, "rows": []}}})
+                    .to_string(),
+                None,
+                "timetable_pg_terms",
+            ),
+            (
+                json!({"code": 0, "rwList": [], "jgList": [], "jcfaList": []}).to_string(),
+                Some("20261"),
+                "timetable_pg",
+            ),
         ] {
             let output = match term {
                 Some(term) => parse_timetable(&body, term),
@@ -1091,7 +1089,12 @@ mod tests {
             let output = parse_timetable(&raw, "20261");
             assert_eq!(output["fallback_reason"], "invalid_period_time");
             assert!(output.get("calendar").is_none());
-            assert_eq!(STANDARD.decode(output["raw_response_base64"].as_str().unwrap()).unwrap(), raw.as_bytes());
+            assert_eq!(
+                STANDARD
+                    .decode(output["raw_response_base64"].as_str().unwrap())
+                    .unwrap(),
+                raw.as_bytes()
+            );
         }
     }
 
@@ -1099,26 +1102,43 @@ mod tests {
     fn fallback_preserves_content_type_bytes_and_digest() {
         let raw = "<html>synthetic login page</html>\r\n";
         let mime = "text/html; charset=UTF-8";
-        let output = check(&json!({"operation":"timetable", "term":"20261", "response":raw, "content_type":mime}).to_string());
+        let output = check(
+            &json!({"operation":"timetable", "term":"20261", "response":raw, "content_type":mime})
+                .to_string(),
+        );
         assert_eq!(output["content_type"], mime);
         assert_eq!(output["fallback_reason"], "invalid_json");
-        let decoded = STANDARD.decode(output["raw_response_base64"].as_str().unwrap()).unwrap();
+        let decoded = STANDARD
+            .decode(output["raw_response_base64"].as_str().unwrap())
+            .unwrap();
         assert_eq!(decoded, raw.as_bytes());
         assert_eq!(output["body_byte_length"], decoded.len());
-        assert_eq!(output["raw_response_sha256"], format!("{:x}", Sha256::digest(&decoded)));
+        assert_eq!(
+            output["raw_response_sha256"],
+            format!("{:x}", Sha256::digest(&decoded))
+        );
         assert_eq!(parse_terms(raw)["content_type"], Value::Null);
     }
 
     #[test]
     fn schema_branches_match_term_presence_and_null_rules() {
         let contract = schema();
-        assert_eq!(contract["input"]["oneOf"][0]["not"]["required"], json!(["term"]));
+        assert_eq!(
+            contract["input"]["oneOf"][0]["not"]["required"],
+            json!(["term"])
+        );
         assert_eq!(contract["input"]["oneOf"][1]["required"], json!(["term"]));
         assert_eq!(contract["input"]["properties"]["term"]["type"], "string");
         let terms = json!({"code":0,"datas":{"kfdxnxqcx":{"totalSize":0,"rows":[]}}}).to_string();
-        assert_eq!(check(&json!({"operation":"terms","response":terms}).to_string())["result"], "parsed");
+        assert_eq!(
+            check(&json!({"operation":"terms","response":terms}).to_string())["result"],
+            "parsed"
+        );
         for term in [Value::Null, json!("20261")] {
-            assert_eq!(check(&json!({"operation":"terms","response":terms,"term":term}).to_string())["error"], "invalid_input");
+            assert_eq!(
+                check(&json!({"operation":"terms","response":terms,"term":term}).to_string())["error"],
+                "invalid_input"
+            );
         }
         for request in [
             json!({"operation":"timetable","response":"{}"}),
@@ -1126,7 +1146,11 @@ mod tests {
         ] {
             assert_eq!(check(&request.to_string())["error"], "invalid_input");
         }
-        for content_type in [None, Some(Value::Null), Some(json!("application/problem+json"))] {
+        for content_type in [
+            None,
+            Some(Value::Null),
+            Some(json!("application/problem+json")),
+        ] {
             let mut request = json!({"operation":"terms","response":"not json"});
             if let Some(value) = content_type {
                 request["content_type"] = value;
@@ -1139,10 +1163,16 @@ mod tests {
     fn term_and_course_references_are_not_inferred() {
         let mut body = timetable_json();
         body["rwList"][0]["XNXQDM"] = json!("20253");
-        assert_eq!(parse_timetable(&body.to_string(), "20261")["fallback_reason"], "term_mismatch");
+        assert_eq!(
+            parse_timetable(&body.to_string(), "20261")["fallback_reason"],
+            "term_mismatch"
+        );
         body = timetable_json();
         body["jgList"][0]["BJDM"] = json!("unlisted-class");
-        assert_eq!(parse_timetable(&body.to_string(), "20261")["fallback_reason"], "course_reference_missing");
+        assert_eq!(
+            parse_timetable(&body.to_string(), "20261")["fallback_reason"],
+            "course_reference_missing"
+        );
     }
 
     #[test]
@@ -1155,12 +1185,21 @@ mod tests {
         ] {
             let mut body = timetable_json();
             body["jgList"][0][field] = value;
-            assert_eq!(parse_timetable(&body.to_string(), "20261")["result"], "fallback");
+            assert_eq!(
+                parse_timetable(&body.to_string(), "20261")["result"],
+                "fallback"
+            );
         }
         let mut body = timetable_json();
         body["jgList"][0]["JSJCDM"] = json!(3);
-        body["jcfaList"][0]["skjcList"].as_array_mut().unwrap().remove(1);
-        assert_eq!(parse_timetable(&body.to_string(), "20261")["fallback_reason"], "period_schedule_missing");
+        body["jcfaList"][0]["skjcList"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+        assert_eq!(
+            parse_timetable(&body.to_string(), "20261")["fallback_reason"],
+            "period_schedule_missing"
+        );
     }
 
     #[test]

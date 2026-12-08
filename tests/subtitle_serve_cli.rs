@@ -169,7 +169,10 @@ fn generated_subtitle_is_materialized_and_launched_through_the_stub_player() {
     // The argv proves the real player path: both descriptor arguments, the
     // explicit subtitle demuxer, headless sinks and the requested seek.
     let argv = f.argv("mpv").expect("stub recorded argv");
-    assert!(argv.iter().any(|arg| arg == "--sub-demuxer=srt"), "{argv:?}");
+    assert!(
+        argv.iter().any(|arg| arg == "--sub-demuxer=srt"),
+        "{argv:?}"
+    );
     assert!(
         argv.iter()
             .any(|arg| arg.starts_with("--sub-file=/proc/self/fd/")),
@@ -250,7 +253,10 @@ fn unauthorized_and_invalid_inputs_exit_before_any_player_launch() {
     let output = f.run(&unauthorized, &f.bin);
     assert_eq!(output.status.code(), Some(5));
     assert_eq!(stderr_error(&output)["error"], "permission");
-    assert!(f.argv("mpv").is_none(), "player launched without authorization");
+    assert!(
+        f.argv("mpv").is_none(),
+        "player launched without authorization"
+    );
 
     let no_media = json!({
         "authorized": true,

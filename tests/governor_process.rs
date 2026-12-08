@@ -450,7 +450,9 @@ macro_rules! governor_process_regressions {
             let reopened = fixture.open();
             let status = reopened.status().unwrap();
             assert!(!status.safety_latched);
-            assert!(status.next_request_boottime_ms > before_finish + crate::governor::MIN_INTERVAL_MS);
+            assert!(
+                status.next_request_boottime_ms > before_finish + $crate::governor::MIN_INTERVAL_MS
+            );
             assert!(reopened.try_acquire(RequestKind::Interactive).is_err());
             assert!(reopened.load().unwrap().pending.is_none());
             drop(inherited);
@@ -580,15 +582,15 @@ macro_rules! governor_process_regressions {
         fn polling_and_raised_policy_cannot_be_lowered_on_reopen() {
             assert!(
                 Limits::new(
-                    Duration::from_millis(crate::governor::MIN_INTERVAL_MS - 1),
+                    Duration::from_millis($crate::governor::MIN_INTERVAL_MS - 1),
                     Duration::from_secs(900)
                 )
                 .is_err()
             );
             assert!(
                 Limits::new(
-                    Duration::from_millis(crate::governor::MIN_INTERVAL_MS),
-                    Duration::from_millis(crate::governor::MIN_BACKGROUND_MS - 1)
+                    Duration::from_millis($crate::governor::MIN_INTERVAL_MS),
+                    Duration::from_millis($crate::governor::MIN_BACKGROUND_MS - 1)
                 )
                 .is_err()
             );

@@ -13,7 +13,6 @@
 //! have local-filesystem semantics. No credential or account identifier is stored.
 //!
 
-
 use chrono::{Datelike, Timelike};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -304,7 +303,6 @@ pub fn boot_review_commit(input: &str) -> Result<Value, crate::net::Error> {
     review_governor()?.commit_review(commit)
 }
 
-
 /// Offline review of one unknown request outcome.
 ///
 /// A process that dies inside an admitted request leaves `pending` set, and the
@@ -361,7 +359,11 @@ struct OutcomeReviewCommit {
     intent: String,
 }
 
-fn outcome_review_plan(state: &State, bytes: &[u8], _now: u64) -> Result<OutcomeReviewPlan, crate::net::Error> {
+fn outcome_review_plan(
+    state: &State,
+    bytes: &[u8],
+    _now: u64,
+) -> Result<OutcomeReviewPlan, crate::net::Error> {
     let pending = state.pending.ok_or_else(|| {
         crate::net::Error::new("conflict", "no request outcome is pending review")
     })?;
@@ -390,11 +392,12 @@ pub fn review_outcome_plan() -> Result<Value, crate::net::Error> {
 }
 
 fn review_outcome_plan_at(governor: &Governor) -> Result<Value, crate::net::Error> {
-    let (lock, _) = governor.open_lock(false).map_err(|_| boot_review_safety())?;
+    let (lock, _) = governor
+        .open_lock(false)
+        .map_err(|_| boot_review_safety())?;
     let _lock = lock_exclusive(lock).map_err(|_| boot_review_busy())?;
     let (state, bytes) = governor.load_record().map_err(|_| boot_review_safety())?;
-    serde_json::to_value(outcome_review_plan(&state, &bytes, 0)?)
-        .map_err(|_| boot_review_safety())
+    serde_json::to_value(outcome_review_plan(&state, &bytes, 0)?).map_err(|_| boot_review_safety())
 }
 
 pub fn review_outcome_commit(input: &str) -> Result<Value, crate::net::Error> {
@@ -404,14 +407,22 @@ pub fn review_outcome_commit(input: &str) -> Result<Value, crate::net::Error> {
 
 fn review_outcome_commit_at(governor: &Governor, input: &str) -> Result<Value, crate::net::Error> {
     if input.len() > MAX_STATE_BYTES as usize {
-        return Err(crate::net::Error::new("invalid_input", "outcome review input exceeds its limit"));
+        return Err(crate::net::Error::new(
+            "invalid_input",
+            "outcome review input exceeds its limit",
+        ));
     }
     let commit: OutcomeReviewCommit = serde_json::from_str(input)
         .map_err(|_| crate::net::Error::new("invalid_input", "invalid outcome review input"))?;
     if commit.intent != format!("REVIEW GOVERNOR OUTCOME {}", commit.plan.state_sha256) {
-        return Err(crate::net::Error::new("permission", "exact outcome review intent is required"));
+        return Err(crate::net::Error::new(
+            "permission",
+            "exact outcome review intent is required",
+        ));
     }
-    let (lock, _) = governor.open_lock(false).map_err(|_| boot_review_safety())?;
+    let (lock, _) = governor
+        .open_lock(false)
+        .map_err(|_| boot_review_safety())?;
     let _lock = lock_exclusive(lock).map_err(|_| boot_review_busy())?;
     let (mut state, bytes) = governor.load_record().map_err(|_| boot_review_safety())?;
     let expected = outcome_review_plan(&state, &bytes, 0)?;
@@ -914,12 +925,19 @@ impl Governor {
         })
     }
 
-
-    fn preserve_outcome_history(&self, state_sha256: &str, bytes: &[u8]) -> Result<(), crate::net::Error> {
+    fn preserve_outcome_history(
+        &self,
+        state_sha256: &str,
+        bytes: &[u8],
+    ) -> Result<(), crate::net::Error> {
         let name = format!("outcome-review-{state_sha256}.json");
         let unavailable =
             || crate::net::Error::new("unavailable", "cannot durably preserve governor history");
-        match open_child(&self.directory, &name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) {
+        match open_child(
+            &self.directory,
+            &name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        ) {
             Ok(mut file) => {
                 validate_private_file(&file).map_err(|_| unavailable())?;
                 file.write_all(bytes).map_err(|_| unavailable())?;
@@ -937,7 +955,7 @@ impl Governor {
                     &mut std::io::Read::take(&existing, MAX_STATE_BYTES + 1),
                     &mut retained,
                 )
-                    .map_err(|_| unavailable())?;
+                .map_err(|_| unavailable())?;
                 if retained != bytes {
                     return Err(unavailable());
                 }
@@ -1075,9 +1093,14 @@ impl<'governor> RequestLease<'governor> {
     /// response headers or send error. A preflight failure must return without
     /// sending. The closure must not sleep, read the response body, or re-enter
     /// governor operations.
-    pub(crate) fn start_request<T>(&mut self, start: impl FnOnce() -> T) -> Result<T, FollowupError> {
+    pub(crate) fn start_request<T>(
+        &mut self,
+        start: impl FnOnce() -> T,
+    ) -> Result<T, FollowupError> {
         if self.state.pending != Some(self.kind) {
-            return Err(FollowupError::Governor("request lease is no longer pending".into()));
+            return Err(FollowupError::Governor(
+                "request lease is no longer pending".into(),
+            ));
         }
         Ok(start())
     }
@@ -1144,7 +1167,9 @@ impl<'governor> RequestLease<'governor> {
         let now = now_ms()?;
         self.state.observe(now)?;
         if self.state.pending != Some(self.kind) {
-            return Err(FollowupError::Governor("request lease is no longer pending".into()));
+            return Err(FollowupError::Governor(
+                "request lease is no longer pending".into(),
+            ));
         }
         let cooldown_wait = self.state.cooldown_until_ms.saturating_sub(now);
         if cooldown_wait != 0 {
@@ -1198,7 +1223,6 @@ impl<'governor> RequestLease<'governor> {
         Ok(now)
     }
 
-
     /// Finish a response whose validated non-2xx status describes the archived
     /// resource, not the archive service. Challenge and body-failure facts remain
     /// independent; archived 401/403/429 and Retry-After do not affect account-wide
@@ -1235,9 +1259,7 @@ impl<'governor> RequestLease<'governor> {
         let now = self.prepare_finish()?;
         let success = match outcome {
             Outcome::Success => true,
-            Outcome::SafetyObserved => {
-                false
-            }
+            Outcome::SafetyObserved => false,
             Outcome::Http {
                 status,
                 retry_after,
@@ -2126,10 +2148,7 @@ mod tests {
 
     #[test]
     fn observed_duplicate_retry_after_retains_longest_in_either_order() {
-        for values in [
-            [Some("0"), Some("1800")],
-            [Some("1800"), Some("0")],
-        ] {
+        for values in [[Some("0"), Some("1800")], [Some("1800"), Some("0")]] {
             let fixture = Fixture::new();
             let governor = fixture.open();
             let mut lease = governor.try_acquire(RequestKind::Interactive).unwrap();
@@ -2140,12 +2159,14 @@ mod tests {
             assert!(observed >= before + 1_800_001);
             assert!(observed <= after + 1_800_001);
             assert_eq!(lease.state.pending, Some(RequestKind::Interactive));
-            lease.finish(Outcome::Http {
-                status: 429,
-                retry_after: Some("0"),
-                challenge: false,
-                network_failure: true,
-            }).unwrap();
+            lease
+                .finish(Outcome::Http {
+                    status: 429,
+                    retry_after: Some("0"),
+                    challenge: false,
+                    network_failure: true,
+                })
+                .unwrap();
             let state = governor.load().unwrap();
             assert!(state.cooldown_until_ms >= observed);
             assert_eq!(state.network_failures, 1);
@@ -2170,13 +2191,18 @@ mod tests {
             let governor = fixture.open();
             let mut lease = governor.try_acquire(RequestKind::Interactive).unwrap();
             let before = super::now_ms().unwrap();
-            lease.observe_http_many(429, values.iter().copied(), false).unwrap();
+            lease
+                .observe_http_many(429, values.iter().copied(), false)
+                .unwrap();
             let floor = before + 1_800_001;
             assert!(lease.state.cooldown_until_ms >= floor);
             if values.contains(&Some("3600")) {
                 assert!(lease.state.cooldown_until_ms >= before + 3_600_001);
             }
-            assert_eq!(governor.load().unwrap().cooldown_until_ms, lease.state.cooldown_until_ms);
+            assert_eq!(
+                governor.load().unwrap().cooldown_until_ms,
+                lease.state.cooldown_until_ms
+            );
             lease.finish(Outcome::NetworkFailure).unwrap();
             assert!(governor.load().unwrap().cooldown_until_ms >= floor);
         }
@@ -2195,12 +2221,14 @@ mod tests {
             lease.observe_http_many(status, values, false).unwrap();
             let after = super::now_ms().unwrap();
             assert!(lease.state.cooldown_until_ms <= after + 1);
-            lease.finish(Outcome::Http {
-                status,
-                retry_after: Some("0"),
-                challenge: false,
-                network_failure: false,
-            }).unwrap();
+            lease
+                .finish(Outcome::Http {
+                    status,
+                    retry_after: Some("0"),
+                    challenge: false,
+                    network_failure: false,
+                })
+                .unwrap();
             let after_finish = super::now_ms().unwrap();
             assert!(governor.load().unwrap().cooldown_until_ms <= after_finish + 1);
         }
@@ -2213,7 +2241,9 @@ mod tests {
             let governor = fixture.open();
             let mut lease = governor.try_acquire(RequestKind::Interactive).unwrap();
             let before = super::now_ms().unwrap();
-            lease.observe_http_many(status, [Some("0"), Some("15")], challenge).unwrap();
+            lease
+                .observe_http_many(status, [Some("0"), Some("15")], challenge)
+                .unwrap();
             let observed = lease.state.cooldown_until_ms;
             assert!(observed >= before + 15_001);
             lease.finish(Outcome::NetworkFailure).unwrap();
@@ -2278,15 +2308,13 @@ mod tests {
         let error = super::review_outcome_plan_at(&governor).unwrap_err();
         assert_eq!(error.code, "conflict");
         assert_eq!(governor.load_record().unwrap().0.pending, None);
-        assert!(
-            !fs::read_dir(fixture.state_dir())
+        assert!(!fs::read_dir(fixture.state_dir()).unwrap().any(|entry| {
+            entry
                 .unwrap()
-                .any(|entry| entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("outcome-review-"))
-        );
+                .file_name()
+                .to_string_lossy()
+                .starts_with("outcome-review-")
+        }));
     }
 
     #[test]
@@ -2307,21 +2335,21 @@ mod tests {
                 "settlement": "no_request_sent",
                 "intent": intent,
             });
-            let error = super::review_outcome_commit_at(&governor, &input.to_string())
-                .unwrap_err();
+            let error = super::review_outcome_commit_at(&governor, &input.to_string()).unwrap_err();
             assert_eq!(error.code, "permission", "{input}");
             assert_eq!(governor.load_record().unwrap().1, original);
-            assert!(
-                !fs::read_dir(fixture.state_dir())
+            assert!(!fs::read_dir(fixture.state_dir()).unwrap().any(|entry| {
+                entry
                     .unwrap()
-                    .any(|entry| entry
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("outcome-review-"))
-            );
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("outcome-review-")
+            }));
         }
-        assert_eq!(governor.load().unwrap().pending, Some(RequestKind::Interactive));
+        assert_eq!(
+            governor.load().unwrap().pending,
+            Some(RequestKind::Interactive)
+        );
     }
 
     #[test]

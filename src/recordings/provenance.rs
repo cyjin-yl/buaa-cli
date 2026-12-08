@@ -40,7 +40,9 @@ struct VerifyInput {
     object_key: Option<String>,
 }
 
-fn present_string<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
+fn present_string<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<String>, D::Error> {
     String::deserialize(decoder).map(Some)
 }
 
@@ -56,7 +58,10 @@ fn invalid_verification() -> Error {
 }
 
 fn object_unavailable() -> Error {
-    Error::new("unavailable", "supplied local object could not be read securely")
+    Error::new(
+        "unavailable",
+        "supplied local object could not be read securely",
+    )
 }
 
 fn object_permission() -> Error {
@@ -97,8 +102,8 @@ fn verify_blob(path: &Path, name: &str, asset: Asset) -> Result<VerifiedLocalObj
         ));
     }
     let parent = path.parent().ok_or_else(invalid_verification)?;
-    let directory = crate::governor::open_directory(parent, false, true)
-        .map_err(|_| object_permission())?;
+    let directory =
+        crate::governor::open_directory(parent, false, true).map_err(|_| object_permission())?;
     let open = || {
         crate::governor::open_child(&directory, name, libc::O_RDONLY).map_err(|error| {
             if error.raw_os_error() == Some(libc::ELOOP) {
@@ -168,8 +173,8 @@ pub(crate) fn verify_local_object(input: &str) -> Result<Value, Error> {
         return Err(invalid_verification());
     }
     let mut decoder = serde_json::Deserializer::from_str(input);
-    let request: VerifyInput = crate::timetable::deserialize_object(&mut decoder)
-        .map_err(|_| invalid_verification())?;
+    let request: VerifyInput =
+        crate::timetable::deserialize_object(&mut decoder).map_err(|_| invalid_verification())?;
     decoder.end().map_err(|_| invalid_verification())?;
     if !request.authorized {
         return Err(Error::new(
@@ -460,9 +465,18 @@ mod tests {
         request["object_key"] = json!("fixtures/recording");
         assert_eq!(verify_local_object(&request.to_string()).unwrap(), first);
         request["object_key"] = json!("fixtures/Recording");
-        assert_eq!(verify_local_object(&request.to_string()).unwrap_err().code, "invalid_input");
+        assert_eq!(
+            verify_local_object(&request.to_string()).unwrap_err().code,
+            "invalid_input"
+        );
         request["object_key"] = json!("fixtures/recording");
-        fixture.db().execute("UPDATE asset SET object_key='fixtures/recording' WHERE id='other'", []).unwrap();
+        fixture
+            .db()
+            .execute(
+                "UPDATE asset SET object_key='fixtures/recording' WHERE id='other'",
+                [],
+            )
+            .unwrap();
         let error = verify_local_object(&request.to_string()).unwrap_err();
         assert_eq!(error.code, "invalid_input");
         assert!(error.message.contains("ambiguous"));
@@ -473,7 +487,9 @@ mod tests {
         let fixture = Fixture::new();
         fixture.asset("asset", "video", ORIGINAL_HASH);
         let local = fixture.path.with_file_name("supplied.bin");
-        let input = json!({"catalog":fixture.path,"local_path":local,"authorized":true,"asset_id":"asset"}).to_string();
+        let input =
+            json!({"catalog":fixture.path,"local_path":local,"authorized":true,"asset_id":"asset"})
+                .to_string();
         let verify = || verify_local_object(&input).unwrap_err();
         assert_eq!(verify().code, "unavailable");
         OpenOptions::new()
@@ -487,20 +503,33 @@ mod tests {
         assert!(verify().message.contains("byte length"));
         fs::write(&local, [b'x'; 64]).unwrap();
         assert!(verify().message.contains("SHA-256"));
-        fixture.db().execute("UPDATE asset SET bytes=?1", [(MAX_OBJECT_BYTES + 1) as i64]).unwrap();
+        fixture
+            .db()
+            .execute("UPDATE asset SET bytes=?1", [(MAX_OBJECT_BYTES + 1) as i64])
+            .unwrap();
         assert!(verify().message.contains("byte limit"));
     }
 
     #[test]
     fn verification_requires_one_strict_json_object_and_explicit_authorization() {
-        let request = r#"{"catalog":"/unsupplied.sqlite","local_path":"/unsupplied.bin","asset_id":"a"}"#;
+        let request =
+            r#"{"catalog":"/unsupplied.sqlite","local_path":"/unsupplied.bin","asset_id":"a"}"#;
         assert_eq!(verify_local_object(request).unwrap_err().code, "permission");
         for bad in [
             format!("{request}{{}}"),
             r#"["/unsupplied.sqlite","/unsupplied.bin",true,"a"]"#.to_owned(),
-            request.replace(r#""asset_id":"a""#, r#""asset_id":"a","authorized":false,"authorized":true"#),
-            request.replace(r#""asset_id":"a""#, r#""asset_id":"a","authorized":true,"bucket":null"#),
-            request.replace(r#""asset_id":"a""#, r#""asset_id":"a","authorized":true,"url":"synthetic""#),
+            request.replace(
+                r#""asset_id":"a""#,
+                r#""asset_id":"a","authorized":false,"authorized":true"#,
+            ),
+            request.replace(
+                r#""asset_id":"a""#,
+                r#""asset_id":"a","authorized":true,"bucket":null"#,
+            ),
+            request.replace(
+                r#""asset_id":"a""#,
+                r#""asset_id":"a","authorized":true,"url":"synthetic""#,
+            ),
         ] {
             assert_eq!(verify_local_object(&bad).unwrap_err().code, "invalid_input");
         }

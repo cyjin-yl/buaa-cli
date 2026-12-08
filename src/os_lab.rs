@@ -619,7 +619,9 @@ fn deserialize_optional_peer_key<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<PeerKey>, D::Error> {
     #[derive(Deserialize)]
     #[serde(transparent)]
-    struct ObjectPeerKey(#[serde(deserialize_with = "crate::timetable::deserialize_object")] PeerKey);
+    struct ObjectPeerKey(
+        #[serde(deserialize_with = "crate::timetable::deserialize_object")] PeerKey,
+    );
 
     Option::<ObjectPeerKey>::deserialize(deserializer).map(|peer| peer.map(|peer| peer.0))
 }
@@ -669,13 +671,17 @@ fn validation_refusal(r: &ValidationRequest) -> (&'static str, Option<bool>) {
         return ("invalid_host_key_pin", None);
     }
     let mut digest = [0u8; 33];
-    let valid = pin.fingerprint.strip_prefix("SHA256:").is_some_and(|encoded| {
-        encoded.len() == 43
-            && matches!(
-                base64::engine::general_purpose::STANDARD_NO_PAD.decode_slice(encoded, &mut digest),
-                Ok(32)
-            )
-    });
+    let valid = pin
+        .fingerprint
+        .strip_prefix("SHA256:")
+        .is_some_and(|encoded| {
+            encoded.len() == 43
+                && matches!(
+                    base64::engine::general_purpose::STANDARD_NO_PAD
+                        .decode_slice(encoded, &mut digest),
+                    Ok(32)
+                )
+        });
     if !valid {
         return ("invalid_host_key_fingerprint", None);
     }
@@ -714,11 +720,13 @@ pub fn validate_plan(input: &str) -> Result<Value, Error> {
         ("unpinned_jump_host", None)
     };
     let reachability = (r.host == HOST).then(host_reachability);
-    Ok(json!({"result":"plan_validation","plan_usable_as_is":false,"reason":reason,
+    Ok(
+        json!({"result":"plan_validation","plan_usable_as_is":false,"reason":reason,
         "host_reachability":reachability,"supplied_peer_matches_pin":matches,"peer_verified":false,
         "inputs_validated":reason == ROUTE_BLOCKER,"decision_table":decision_table(&r.authorization_scope),
         "authorization_source":"caller_assertion","executed":false,"network_access":false,
-        "requests_performed":0,"writes_performed":0}))
+        "requests_performed":0,"writes_performed":0}),
+    )
 }
 /// The seven distinct authorization boundaries in reviewed order. These are
 /// the same boundaries the plan's required_parameters list names, expressed as
@@ -727,20 +735,41 @@ pub fn validate_plan(input: &str) -> Result<Value, Error> {
 /// can claim, so the workflow's seventh step names the Git/SSH boundary and
 /// the governor stays the system's own obligation.
 const WORKFLOW_STEPS: &[(u8, &str, &str)] = &[
-    (1, "owner authorization for asset, system user, terminal and destination",
-        "only the owner can authorize which asset, system user, terminal and destination are reachable; a caller claim does not prove it"),
-    (2, "separately authorized remote helper upload",
-        "uploading the remote helper needs its own owner authorization"),
-    (3, "separately authorized shell echo configuration, chmod and helper execution",
-        "configuring the shell, changing permissions and running the helper need separate owner authorization"),
-    (4, "helper startup synchronization: QAQ plus a 16-character synchronization token",
-        "the helper must be synchronized before its channel can be used"),
-    (5, "historical helper-compatible hex transport and SMUX client; native Koko is not a SMUX server",
-        "the historical helper protocol is not the current deployment contract"),
-    (6, "reviewed bounded stream lifetime and shared governor policy",
-        "the stream must have a reviewed bounded lifetime and obey the shared governor"),
-    (7, "independent SSH host-key verification, SSH authentication, repository authorization and exact Git operation permission",
-        "SSH host-key verification, SSH authentication, repository authorization and exact Git operation permission are independent boundaries"),
+    (
+        1,
+        "owner authorization for asset, system user, terminal and destination",
+        "only the owner can authorize which asset, system user, terminal and destination are reachable; a caller claim does not prove it",
+    ),
+    (
+        2,
+        "separately authorized remote helper upload",
+        "uploading the remote helper needs its own owner authorization",
+    ),
+    (
+        3,
+        "separately authorized shell echo configuration, chmod and helper execution",
+        "configuring the shell, changing permissions and running the helper need separate owner authorization",
+    ),
+    (
+        4,
+        "helper startup synchronization: QAQ plus a 16-character synchronization token",
+        "the helper must be synchronized before its channel can be used",
+    ),
+    (
+        5,
+        "historical helper-compatible hex transport and SMUX client; native Koko is not a SMUX server",
+        "the historical helper protocol is not the current deployment contract",
+    ),
+    (
+        6,
+        "reviewed bounded stream lifetime and shared governor policy",
+        "the stream must have a reviewed bounded lifetime and obey the shared governor",
+    ),
+    (
+        7,
+        "independent SSH host-key verification, SSH authentication, repository authorization and exact Git operation permission",
+        "SSH host-key verification, SSH authentication, repository authorization and exact Git operation permission are independent boundaries",
+    ),
 ];
 /// The complete authorization boundary list in reviewed order; the workflow's
 /// required_parameters and the plan's required_parameters share these exact
@@ -789,8 +818,7 @@ pub fn workflow(input: &str) -> Result<Value, Error> {
         "partially_claimed_unverified"
     };
     let decision_table = decision_table(&claimed);
-    Ok(
-        json!({"result":"workflow","executed":false,"status":status,
+    Ok(json!({"result":"workflow","executed":false,"status":status,
         "intent":"explicit_authorized_ssh_git_workflow","host":HOST,
         "listen":"127.0.0.1:0","target":"0.0.0.0:0",
         "git_url":format!("ssh://git@127.0.0.1:0/{HOST}"),"tls_verification":true,
@@ -801,16 +829,16 @@ pub fn workflow(input: &str) -> Result<Value, Error> {
         "confirmation_scope":"caller authorization scope; claims are not verification",
         "network_access":false,"requests_performed":0,"writes_performed":0,
         "submission_supported":false,"required_parameters":WORKFLOW_REQUIRED,
-        "execution":"Not executed. Caller-claimed authorization is an assertion, not a verification: every step's verified stays false offline, and the workflow never connects, opens a tunnel, uploads a helper, runs a shell command or performs a Git operation."}),
-    )
+        "execution":"Not executed. Caller-claimed authorization is an assertion, not a verification: every step's verified stays false offline, and the workflow never connects, opens a tunnel, uploads a helper, runs a shell command or performs a Git operation."}))
 }
 
 fn valid_scope(scope: &[u8]) -> bool {
     let max_step = WORKFLOW_STEPS.len() as u8;
     scope.len() <= WORKFLOW_STEPS.len()
-        && scope.iter().enumerate().all(|(i, step)| {
-            (1..=max_step).contains(step) && !scope[..i].contains(step)
-        })
+        && scope
+            .iter()
+            .enumerate()
+            .all(|(i, step)| (1..=max_step).contains(step) && !scope[..i].contains(step))
 }
 
 fn decision_table(scope: &[u8]) -> Vec<Value> {
@@ -881,15 +909,25 @@ pub fn schema() -> Value {
     let mut workflow_output = workflow_output;
     let reachability = json!({"const":host_reachability()});
     for output in [&mut plan_output, &mut workflow_output] {
-        let properties = output["properties"].as_object_mut().expect("schema properties");
+        let properties = output["properties"]
+            .as_object_mut()
+            .expect("schema properties");
         properties.insert("plan_usable_as_is".into(), json!({"const":false}));
         properties.insert("reason".into(), json!({"const":ROUTE_BLOCKER}));
         properties.insert("host_reachability".into(), reachability.clone());
-        output["required"].as_array_mut().expect("schema required array")
-            .extend([json!("plan_usable_as_is"), json!("reason"), json!("host_reachability")]);
+        output["required"]
+            .as_array_mut()
+            .expect("schema required array")
+            .extend([
+                json!("plan_usable_as_is"),
+                json!("reason"),
+                json!("host_reachability"),
+            ]);
     }
     workflow_output["properties"]["authorization_source"] = json!({"const":"caller_assertion"});
-    workflow_output["required"].as_array_mut().expect("schema required array")
+    workflow_output["required"]
+        .as_array_mut()
+        .expect("schema required array")
         .push(json!("authorization_source"));
     let peer = json!({"type":"object","additionalProperties":false,
         "required":["host","port","key_type","fingerprint"],"properties":{
@@ -1559,10 +1597,7 @@ mod tests {
         );
     }
     fn workflow_input(scope: &[u8]) -> Value {
-        let scope = scope
-            .iter()
-            .map(|step| json!(step))
-            .collect::<Vec<_>>();
+        let scope = scope.iter().map(|step| json!(step)).collect::<Vec<_>>();
         json!({"host":HOST,"authorization_scope":scope})
     }
     #[test]
@@ -1576,7 +1611,7 @@ mod tests {
         assert_eq!(out["requests_performed"], 0);
         assert_eq!(out["writes_performed"], 0);
         assert_eq!(out["submission_supported"], false);
-        assert_eq!(out["authorization_scope"], json!([1,3,7]));
+        assert_eq!(out["authorization_scope"], json!([1, 3, 7]));
         let table = out["decision_table"].as_array().unwrap();
         assert_eq!(table.len(), 7);
         for (index, step) in table.iter().enumerate() {
@@ -1617,7 +1652,10 @@ mod tests {
             json!({"host":"evil","authorization_scope":[1]}),
             json!({"host":HOST,"authorization_scope":[1],"extra":true}),
         ] {
-            assert_eq!(workflow(&bad.to_string()).unwrap_err().code, "invalid_input");
+            assert_eq!(
+                workflow(&bad.to_string()).unwrap_err().code,
+                "invalid_input"
+            );
         }
         let mut submit = workflow_input(&[1]);
         submit["commit"] = json!("synthetic_private_value");
@@ -1677,21 +1715,31 @@ mod tests {
         for input_schema in [operation_input, aggregate_input] {
             for field in ["known_host", "peer_identity"] {
                 let peer = &input_schema["properties"][field]["oneOf"][0];
-                assert_eq!(peer["required"], json!(["host", "port", "key_type", "fingerprint"]));
+                assert_eq!(
+                    peer["required"],
+                    json!(["host", "port", "key_type", "fingerprint"])
+                );
                 assert_eq!(peer["properties"]["key_type"], json!({"type":"string"}));
                 assert_eq!(peer["properties"]["fingerprint"], json!({"type":"string"}));
             }
         }
         for (field, value, reason) in [
             ("key_type", "ssh-dss", "invalid_host_key_pin"),
-            ("fingerprint", "SHA256:short", "invalid_host_key_fingerprint"),
+            (
+                "fingerprint",
+                "SHA256:short",
+                "invalid_host_key_fingerprint",
+            ),
         ] {
             let mut input = validation_input();
             input["known_host"][field] = json!(value);
             assert_eq!(validate_plan(&input.to_string()).unwrap()["reason"], reason);
             let mut input = validation_input();
             input["peer_identity"][field] = json!(value);
-            assert_eq!(validate_plan(&input.to_string()).unwrap()["reason"], "peer_identity_mismatch");
+            assert_eq!(
+                validate_plan(&input.to_string()).unwrap()["reason"],
+                "peer_identity_mismatch"
+            );
         }
     }
 
@@ -1705,12 +1753,28 @@ mod tests {
         for (changed_path, changed_value, reason) in [
             ("/host", json!("unpinned.example"), "unpinned_jump_host"),
             ("/known_host", Value::Null, "missing_host_key_pin"),
-            ("/known_host/key_type", json!("ssh-dss"), "invalid_host_key_pin"),
-            ("/known_host/fingerprint", json!("SHA256:short"), "invalid_host_key_fingerprint"),
+            (
+                "/known_host/key_type",
+                json!("ssh-dss"),
+                "invalid_host_key_pin",
+            ),
+            (
+                "/known_host/fingerprint",
+                json!("SHA256:short"),
+                "invalid_host_key_fingerprint",
+            ),
             ("/peer_identity", Value::Null, "missing_peer_identity"),
             ("/peer_identity/port", json!(23), "peer_identity_mismatch"),
-            ("/git/operation", json!("push"), "git_operation_not_allowlisted"),
-            ("/git/repository", json!("another_repo"), "git_repository_mismatch"),
+            (
+                "/git/operation",
+                json!("push"),
+                "git_operation_not_allowlisted",
+            ),
+            (
+                "/git/repository",
+                json!("another_repo"),
+                "git_repository_mismatch",
+            ),
             ("/target_port", json!(22), ROUTE_BLOCKER),
         ] {
             let mut input = validation_input();
@@ -1727,12 +1791,21 @@ mod tests {
                         .is_some_and(|values| values.contains(&receipt["reason"]))
             });
             let properties = &matching.next().expect(reason)["then"]["properties"];
-            assert!(matching.next().is_none(), "overlapping clauses for {reason}");
+            assert!(
+                matching.next().is_none(),
+                "overlapping clauses for {reason}"
+            );
             let matches_constants = |receipt: &Value| {
                 receipt.get("peer_verified") == Some(peer_verified)
-                    && ["inputs_validated", "supplied_peer_matches_pin", "host_reachability"]
-                        .into_iter()
-                        .all(|field| receipt.get(field) == Some(properties[field].get("const").expect(field)))
+                    && [
+                        "inputs_validated",
+                        "supplied_peer_matches_pin",
+                        "host_reachability",
+                    ]
+                    .into_iter()
+                    .all(|field| {
+                        receipt.get(field) == Some(properties[field].get("const").expect(field))
+                    })
             };
             assert!(matches_constants(&receipt), "{reason}");
             let wrong_reachability = if receipt["host_reachability"].is_null() {
@@ -1741,14 +1814,23 @@ mod tests {
                 Value::Null
             };
             for (field, value) in [
-                ("inputs_validated", json!(!receipt["inputs_validated"].as_bool().unwrap())),
-                ("supplied_peer_matches_pin", json!(receipt["supplied_peer_matches_pin"] != true)),
+                (
+                    "inputs_validated",
+                    json!(!receipt["inputs_validated"].as_bool().unwrap()),
+                ),
+                (
+                    "supplied_peer_matches_pin",
+                    json!(receipt["supplied_peer_matches_pin"] != true),
+                ),
                 ("host_reachability", wrong_reachability),
                 ("peer_verified", json!(true)),
             ] {
                 let mut impossible = receipt.clone();
                 impossible[field] = value;
-                assert!(!matches_constants(&impossible), "{reason} with altered {field}");
+                assert!(
+                    !matches_constants(&impossible),
+                    "{reason} with altered {field}"
+                );
             }
         }
     }
@@ -1764,15 +1846,23 @@ mod tests {
             assert!(description.contains("22.0"));
         }
         let requests = [
-            (plan_input(), connection_plan as fn(&str) -> Result<Value, Error>),
+            (
+                plan_input(),
+                connection_plan as fn(&str) -> Result<Value, Error>,
+            ),
             (validation_input(), validate_plan),
         ];
         for (input, decode) in requests {
             let input = input.to_string();
             assert!(decode(&input).is_ok());
             for spelling in ["22.0", "22.5", "22e0"] {
-                let input = input.replace("\"target_port\":22", &format!("\"target_port\":{spelling}"));
-                assert_eq!(decode(&input).unwrap_err().code, "invalid_input", "{spelling}");
+                let input =
+                    input.replace("\"target_port\":22", &format!("\"target_port\":{spelling}"));
+                assert_eq!(
+                    decode(&input).unwrap_err().code,
+                    "invalid_input",
+                    "{spelling}"
+                );
             }
         }
     }

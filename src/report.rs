@@ -420,12 +420,13 @@ fn has_secret_assignment(line: &str, key: &str) -> bool {
     let mut start = 0;
     while let Some(relative) = find_ci(&line[start..], key) {
         let at = start + relative;
-        if boundary_before(bytes, at) && boundary_after(bytes, at + key.len()) {
-            if let Some(value) = assignment_value(&line[at + key.len()..]) {
-                if !value.is_empty() && looks_like_secret(value) {
-                    return true;
-                }
-            }
+        if boundary_before(bytes, at)
+            && boundary_after(bytes, at + key.len())
+            && let Some(value) = assignment_value(&line[at + key.len()..])
+            && !value.is_empty()
+            && looks_like_secret(value)
+        {
+            return true;
         }
         start = at + key.len();
     }

@@ -80,23 +80,26 @@ fn provenance_schema(scope: CatalogScope, catalog_kind: &str, has_url: bool) -> 
                 "courses[].qualifications.humanities_core",
             ],
         ),
-        (8, 2020) => ("https://github.com/HoBeedzc/CreditCount", &["major", "selected"]),
+        (8, 2020) => (
+            "https://github.com/HoBeedzc/CreditCount",
+            &["major", "selected"],
+        ),
         _ => unreachable!("no credits policy for {scope:?}"),
     };
     let mut catalog = json!({"type":"object","additionalProperties":false,"required":["kind","scope"],
         "properties":{"kind":{"const":catalog_kind},"scope":{"const":scope}}});
     if has_url {
-        catalog["required"] = json!(["kind","scope","url"]);
+        catalog["required"] = json!(["kind", "scope", "url"]);
         catalog["properties"]["url"] = json!({"type":"string"});
     }
     json!({"type":"object","additionalProperties":false,
-        "required":["catalog_source","policy_source","assertion_source"],"properties":{
-            "catalog_source":catalog,
-            "policy_source":{"type":"object","additionalProperties":false,"required":["kind","url","official_verification"],
-                "properties":{"kind":{"const":"community_reference"},"url":{"const":policy_url},"official_verification":{"const":false}}},
-            "assertion_source":{"type":"object","additionalProperties":false,"required":["kind","field_scope","fields"],
-                "properties":{"kind":{"const":"operator_supplied"},"field_scope":{"const":"assertable_fields"},"fields":{"const":fields}}}
-        }})
+    "required":["catalog_source","policy_source","assertion_source"],"properties":{
+        "catalog_source":catalog,
+        "policy_source":{"type":"object","additionalProperties":false,"required":["kind","url","official_verification"],
+            "properties":{"kind":{"const":"community_reference"},"url":{"const":policy_url},"official_verification":{"const":false}}},
+        "assertion_source":{"type":"object","additionalProperties":false,"required":["kind","field_scope","fields"],
+            "properties":{"kind":{"const":"operator_supplied"},"field_scope":{"const":"assertable_fields"},"fields":{"const":fields}}}
+    }})
 }
 
 fn deficit_schema(requires_id: bool, availability: Option<bool>) -> Value {
@@ -104,7 +107,7 @@ fn deficit_schema(requires_id: bool, availability: Option<bool>) -> Value {
         "required":["name","credits","available_in_catalog"],"properties":{"name":{"type":"string"},
         "credits":{"type":"number"},"available_in_catalog":{"const":availability}}});
     if requires_id {
-        candidate["required"] = json!(["id","name","credits","available_in_catalog"]);
+        candidate["required"] = json!(["id", "name", "credits", "available_in_catalog"]);
         // Match Rust's Unicode whitespace set, which differs from ECMAScript's \s.
         candidate["properties"]["id"] = json!({"type":"string","minLength":1,
             "pattern":r"[^\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"});
@@ -204,10 +207,7 @@ pub fn calculate(input: &str) -> Value {
     // Build the selection set and detect source duplicates by name.
     let mut name_to_index = std::collections::BTreeMap::<&str, Vec<usize>>::new();
     for (index, course) in courses.iter().enumerate() {
-        name_to_index
-            .entry(&course.name)
-            .or_default()
-            .push(index);
+        name_to_index.entry(&course.name).or_default().push(index);
     }
 
     let mut seen = std::collections::BTreeSet::new();
@@ -281,7 +281,10 @@ pub fn calculate(input: &str) -> Value {
             .iter()
             .filter_map(|(&name, matches)| {
                 let course = &courses[matches[0]];
-                if seen.contains(name) || !classify_course(course, &request.major).1 || !equivalent(matches) {
+                if seen.contains(name)
+                    || !classify_course(course, &request.major).1
+                    || !equivalent(matches)
+                {
                     return None;
                 }
                 Some(json!({"name":name,"credits":course.credit,"available_in_catalog":true}))
@@ -397,8 +400,11 @@ mod tests {
             candidate.get("available_in_catalog")
         );
         assert_eq!(candidate.get("available_in_catalog"), Some(&Value::Null));
-        assert_eq!(contract["id"], json!({"type":"string","minLength":1,
-            "pattern":r"[^\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"}));
+        assert_eq!(
+            contract["id"],
+            json!({"type":"string","minLength":1,
+            "pattern":r"[^\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"})
+        );
 
         for blank in ["", " \t", "\u{85}\u{3000}"] {
             input["courses"][0]["id"] = json!(blank);

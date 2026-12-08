@@ -250,7 +250,9 @@ fn exact_unsigned(token: &str) -> Option<u64> {
         return None;
     }
     let zeros = digits.rev().take_while(|&b| b == b'0').count();
-    let fraction = mantissa.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let fraction = mantissa
+        .split_once('.')
+        .map_or(0, |(_, digits)| digits.len());
     let power = exponent
         .parse::<i64>()
         .ok()?
@@ -272,11 +274,18 @@ fn parse_input(input: &str) -> Result<Input, Error> {
     let request: Input =
         serde_json::from_str(input).map_err(|_| invalid("invalid electricity input"))?;
     match request.operation.as_str() {
-        "poll" if request.threshold_kwh.is_some() => (),
+        "poll" if request.threshold_kwh.is_some() => {}
         "poll" => return Err(invalid("poll requires threshold_kwh")),
         "resolve" | "balance"
-            if request.balance_kwh.is_none() && request.observed_at_unix_ms.is_none() => (),
-        _ => return Err(invalid("invalid electricity operation or observation fields")),
+            if request.balance_kwh.is_none() && request.observed_at_unix_ms.is_none() =>
+        {
+            // Valid offline observation shape; the binding checks below still apply.
+        }
+        _ => {
+            return Err(invalid(
+                "invalid electricity operation or observation fields",
+            ));
+        }
     }
     // The binding is a required member of the reviewed shape. Absent, null or
     // any other shape is refused here, before this process reads anything: an
@@ -1075,8 +1084,7 @@ fn script_history(script: &str) -> Result<Option<(Value, Value)>, &'static str> 
         }) {
             return Err("history_ambiguous");
         }
-        let text = std::str::from_utf8(&script.as_bytes()[open..close])
-            .map_err(|_| "history_ambiguous")?;
+        let text = &script[open..close];
         arrays.push((object_scope[index], text));
         index += 3;
     }
@@ -1167,12 +1175,9 @@ fn room_and_address(document: &Html) -> Result<(String, String), &'static str> {
         .filter(|element| !inert_element(*element))
     {
         let style = div.value().attr("style").unwrap_or("");
-        let floated = style.split(';').any(|declaration| {
-            declaration
-                .split(':')
-                .map(str::trim)
-                .eq(["float", "left"].into_iter())
-        });
+        let floated = style
+            .split(';')
+            .any(|declaration| declaration.split(':').map(str::trim).eq(["float", "left"]));
         if !floated {
             continue;
         }
@@ -1399,15 +1404,16 @@ fn decode_percent_component(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
                 percent_digit(bytes[index + 1]),
                 percent_digit(bytes[index + 2]),
-            ) {
-                decoded.push(high * 16 + low);
-                index += 3;
-                continue;
-            }
+            )
+        {
+            decoded.push(high * 16 + low);
+            index += 3;
+            continue;
         }
         decoded.push(if bytes[index] == b'+' {
             b' '
@@ -1554,8 +1560,7 @@ fn safe_content_type(value: Option<&str>) -> Option<&str> {
 fn declared_html(content_type: Option<&str>) -> bool {
     content_type.is_some_and(|value| {
         let mime = value.split(';').next().unwrap_or("").trim();
-        mime.eq_ignore_ascii_case("text/html")
-            || mime.eq_ignore_ascii_case("application/xhtml+xml")
+        mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
     })
 }
 
@@ -1564,31 +1569,28 @@ fn response_withholding(bytes: &[u8], content_type: Option<&str>) -> Option<&'st
         return Some("unsafe_response_metadata");
     }
     let declared_html = declared_html(content_type);
-    if !declared_html {
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            if serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
-                // Inspect every decoded string token, including duplicate
-                // keys that converting the document into a Value map would
-                // discard.
-                let tokens = match tokenize(text) {
-                    Ok(tokens) => tokens,
+    if !declared_html && let Ok(text) = std::str::from_utf8(bytes) {
+        if serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
+            // Inspect every decoded string token, including duplicate
+            // keys that converting the document into a Value map would
+            // discard.
+            let tokens = match tokenize(text) {
+                Ok(tokens) => tokens,
+                Err(_) => return Some("response_safety_unreviewed"),
+            };
+            for token in tokens.iter().filter(|token| token.kind == TokenKind::Str) {
+                let decoded = match serde_json::from_str::<String>(&text[token.start..token.end]) {
+                    Ok(decoded) => decoded,
                     Err(_) => return Some("response_safety_unreviewed"),
                 };
-                for token in tokens.iter().filter(|token| token.kind == TokenKind::Str) {
-                    let decoded =
-                        match serde_json::from_str::<String>(&text[token.start..token.end]) {
-                            Ok(decoded) => decoded,
-                            Err(_) => return Some("response_safety_unreviewed"),
-                        };
-                    if let Some(reason) = marker_withholding(&decoded) {
-                        return Some(reason);
-                    }
+                if let Some(reason) = marker_withholding(&decoded) {
+                    return Some(reason);
                 }
-                return None;
             }
-            if let Some(reason) = marker_withholding(text) {
-                return Some(reason);
-            }
+            return None;
+        }
+        if let Some(reason) = marker_withholding(text) {
+            return Some(reason);
         }
     }
     let text = match decode_html(bytes, content_type) {
@@ -2146,12 +2148,12 @@ pub fn schema() -> Value {
             "restore_raw_evidence":"Re-read the exact bytes of a degraded evidence envelope offline; the declared length and digest must match.",
             "threshold_transition":"Pure edge-triggered transition with a one-hour cooldown; the threshold conversion fact is null because no reviewed conversion exists.",
             "observe_threshold":"Persist the caller-supplied observation, its threshold, the observation timestamps and the digest of the caller key in the private directory (0700/0600) under a per-key local lock, and return the transition. Zero network requests: no meter is read or authenticated, and the per-key window is not the shared account governor."},
-        "description":"The unauthenticated upstream directory exposes other people's card and meter data, so no remote request is made and no raw directory body is published. A meter is named only by an explicit building/room/meter-number binding from the reviewed allowlist shape; an absent binding is refused before any read, and an account identity, card number or credential is never inferred into one. A caller binding is an assertion, not proof of permission. Optional threshold and interval fields treat absent and null as equivalent; intervals below 900 seconds are refused locally and background observations respect the same floor. Threshold conversion facts are unknown and reported as null: no reviewed unit or price mapping exists. Chart history is read only from an active classic inline script, from object members literally named data, never from JavaScript strings or comments. Observations consume caller-supplied values only: no network request and no meter is read or authenticated, while the private state keeps the caller-supplied observation, its threshold, the observation timestamps and the digest of the caller key; the per-key local lock that serializes concurrent processes is a cache synchronization device, not the shared account governor. The blocked branch performs no request and persists nothing. Synthetic fixtures are not online service acceptance."})
-    ;
+        "description":"The unauthenticated upstream directory exposes other people's card and meter data, so no remote request is made and no raw directory body is published. A meter is named only by an explicit building/room/meter-number binding from the reviewed allowlist shape; an absent binding is refused before any read, and an account identity, card number or credential is never inferred into one. A caller binding is an assertion, not proof of permission. Optional threshold and interval fields treat absent and null as equivalent; intervals below 900 seconds are refused locally and background observations respect the same floor. Threshold conversion facts are unknown and reported as null: no reviewed unit or price mapping exists. Chart history is read only from an active classic inline script, from object members literally named data, never from JavaScript strings or comments. Observations consume caller-supplied values only: no network request and no meter is read or authenticated, while the private state keeps the caller-supplied observation, its threshold, the observation timestamps and the digest of the caller key; the per-key local lock that serializes concurrent processes is a cache synchronization device, not the shared account governor. The blocked branch performs no request and persists nothing. Synthetic fixtures are not online service acceptance."});
     let blocked = schema["output"].take();
     let mut poll = schema["library_output"]["observe_threshold"].clone();
     poll["properties"]["alert"]["type"] = json!("object");
-    poll["properties"]["alert"]["description"] = json!("Edge-triggered transition for the required poll threshold.");
+    poll["properties"]["alert"]["description"] =
+        json!("Edge-triggered transition for the required poll threshold.");
     schema["output"] = json!({"type":"object", "properties":{"threshold_conversion":conversion},
         "oneOf":[blocked, poll], "description":"After local replacement a directory sync failure returns unknown_outcome. The reading may already be recorded."});
     schema
@@ -3046,7 +3048,10 @@ mod tests {
         assert_eq!(output["operation"], "poll");
         assert_eq!(output["online_requested"], true);
         assert_eq!(output["network_requests"], 0);
-        assert_eq!(output["reason"], "directory_authorization_and_raw_evidence_disclosure_conflict");
+        assert_eq!(
+            output["reason"],
+            "directory_authorization_and_raw_evidence_disclosure_conflict"
+        );
         assert!(!output.to_string().contains("Synthetic"));
     }
 
@@ -3143,9 +3148,11 @@ mod tests {
 
     #[test]
     fn poll_integer_fields_admit_exact_json_integer_spellings() {
-        let input = |timestamp, interval| format!(
-            r#"{{"operation":"poll","binding":{{"building":"Synthetic","room":"101","meter_no":"Test"}},"authorization_confirmed":true,"balance_kwh":2,"threshold_kwh":1,"observed_at_unix_ms":{timestamp},"poll_interval_seconds":{interval}}}"#
-        );
+        let input = |timestamp, interval| {
+            format!(
+                r#"{{"operation":"poll","binding":{{"building":"Synthetic","room":"101","meter_no":"Test"}},"authorization_confirmed":true,"balance_kwh":2,"threshold_kwh":1,"observed_at_unix_ms":{timestamp},"poll_interval_seconds":{interval}}}"#
+            )
+        };
         for (timestamp, interval) in [
             ("901000", "899.99999999999999"),
             ("901000", "2147483647.00000001"),
@@ -3174,7 +3181,12 @@ mod tests {
     fn poll_success_schema_requires_an_alert_object() {
         let schema = schema();
         let success = &schema["output"]["oneOf"][1];
-        assert!(success["required"].as_array().unwrap().contains(&json!("alert")));
+        assert!(
+            success["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("alert"))
+        );
         assert_eq!(success["properties"]["alert"]["type"], "object");
         assert_eq!(
             schema["library_output"]["observe_threshold"]["properties"]["alert"]["type"],
@@ -3221,7 +3233,10 @@ mod tests {
         assert_eq!(poll(early).unwrap_err().code, "request_gap");
         let mut recovery = poll_input(8.0, 2_800_000);
         recovery["poll_interval_seconds"] = json!(1_800);
-        assert_eq!(poll(recovery).unwrap()["alert"]["transition"], "below_threshold");
+        assert_eq!(
+            poll(recovery).unwrap()["alert"]["transition"],
+            "below_threshold"
+        );
     }
 
     #[test]

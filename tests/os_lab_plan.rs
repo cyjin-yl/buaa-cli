@@ -17,7 +17,14 @@ fn validate(request: &Value) -> Value {
     assert_eq!(result["network_access"], false);
     assert_eq!(result["requests_performed"], 0);
     assert_eq!(result["writes_performed"], 0);
-    for key in ["websocket", "git_url", "smux_connect_bytes", "known_host", "peer_identity", "git"] {
+    for key in [
+        "websocket",
+        "git_url",
+        "smux_connect_bytes",
+        "known_host",
+        "peer_identity",
+        "git",
+    ] {
         assert!(result.get(key).is_none(), "unexpected output field {key}");
     }
     result
@@ -32,9 +39,17 @@ fn validator_rejects_positional_peer_keys_and_git_intent() {
         positional[field] = if field == "git" {
             json!([named[field]["operation"], named[field]["repository"]])
         } else {
-            json!([named[field]["host"], named[field]["port"], named[field]["key_type"], named[field]["fingerprint"]])
+            json!([
+                named[field]["host"],
+                named[field]["port"],
+                named[field]["key_type"],
+                named[field]["fingerprint"]
+            ])
         };
-        assert!(validate_plan(&positional.to_string()).is_err(), "accepted positional {field}");
+        assert!(
+            validate_plan(&positional.to_string()).is_err(),
+            "accepted positional {field}"
+        );
     }
 }
 
@@ -43,7 +58,10 @@ fn validation_schema_admits_host_and_git_operation_refusal_inputs() {
     let schema = schema();
     let properties = &schema["operations"]["validate"]["input"]["properties"];
     assert_eq!(properties["host"], json!({"type":"string"}));
-    assert_eq!(properties["git"]["properties"]["operation"], json!({"type":"string"}));
+    assert_eq!(
+        properties["git"]["properties"]["operation"],
+        json!({"type":"string"})
+    );
 
     let mut input = request();
     input["host"] = json!("unpinned.example");
@@ -117,8 +135,11 @@ fn recorded_route_blocks_matching_inputs_and_preserves_workflow_claims() {
     for report in [&result, &workflow, &plan] {
         assert_eq!(report["plan_usable_as_is"], false);
         assert_eq!(report["reason"], "pinned_jump_host_observed_nxdomain");
-        assert_eq!(report["host_reachability"], json!({"outcome":"nxdomain",
-            "observed_on":"2026-11-16", "source":"recorded_observation_not_probed"}));
+        assert_eq!(
+            report["host_reachability"],
+            json!({"outcome":"nxdomain",
+            "observed_on":"2026-11-16", "source":"recorded_observation_not_probed"})
+        );
     }
     assert_eq!(plan["smux_connect_bytes"], json!([0, 192, 0, 2, 1, 22, 0]));
     assert_eq!(result["decision_table"], workflow["decision_table"]);
@@ -134,7 +155,10 @@ fn recorded_route_blocks_matching_inputs_and_preserves_workflow_claims() {
         assert_eq!(row["verified"], false);
     }
     let schema = schema();
-    for field in schema["operations"]["validate"]["output"]["required"].as_array().unwrap() {
+    for field in schema["operations"]["validate"]["output"]["required"]
+        .as_array()
+        .unwrap()
+    {
         assert!(result.get(field.as_str().unwrap()).is_some());
     }
 }

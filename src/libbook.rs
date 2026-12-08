@@ -11,7 +11,10 @@ use reqwest::{blocking::Client, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::{io::Read, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    io::Read,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use zeroize::{Zeroize, Zeroizing};
 
 const ORIGIN: &str = "https://booking.lib.buaa.edu.cn";
@@ -21,11 +24,13 @@ const TOKEN_LIMIT: usize = 8192;
 // GlobalSign GCC R3 DV TLS CA 2020, distributed by Yiki21/iclass_buaa_tui
 // (GPL-3.0): https://github.com/Yiki21/iclass_buaa_tui/blob/main/assets/certs/globalsign-gcc-r3-dv-tls-ca-2020.pem
 // Only the public certificate is reused; no upstream implementation is copied.
-const INTERMEDIATE: &[u8] =
-    include_bytes!("../assets/certs/globalsign-gcc-r3-dv-tls-ca-2020.pem");
+const INTERMEDIATE: &[u8] = include_bytes!("../assets/certs/globalsign-gcc-r3-dv-tls-ca-2020.pem");
 
 fn invalid() -> Error {
-    Error::new("invalid_input", "invalid libbook input; consult libbook schema")
+    Error::new(
+        "invalid_input",
+        "invalid libbook input; consult libbook schema",
+    )
 }
 
 #[derive(Clone, Copy, Deserialize, Debug, PartialEq, Eq)]
@@ -39,7 +44,13 @@ enum Operation {
 }
 
 impl Operation {
-    const ALL: [Self; 5] = [Self::Libraries, Self::Areas, Self::Area, Self::Seats, Self::Bookings];
+    const ALL: [Self; 5] = [
+        Self::Libraries,
+        Self::Areas,
+        Self::Area,
+        Self::Seats,
+        Self::Bookings,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -105,9 +116,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-fn session<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Session>, D::Error> {
+fn session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Session>, D::Error> {
     object(deserializer).map(Some)
 }
 
@@ -188,7 +197,8 @@ fn validate_token(token: &str) -> Result<(), Error> {
     if token.is_empty()
         || token.len() > TOKEN_LIMIT
         || !token.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'=')
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'=')
         })
     {
         return Err(invalid());
@@ -218,7 +228,9 @@ impl Payload {
             ("begdate", self.begdate.is_some()),
             ("enddate", self.enddate.is_some()),
         ];
-        if fields.iter().any(|(field, present)| *present && !operation.fields().contains(field))
+        if fields
+            .iter()
+            .any(|(field, present)| *present && !operation.fields().contains(field))
             || self.day.as_deref().is_some_and(|day| !valid_day(day))
             || self.library_id.as_deref().is_some_and(str::is_empty)
             || self.area_id.as_deref().is_some_and(str::is_empty)
@@ -252,14 +264,22 @@ impl Payload {
                 "start_time": required(&self.start)?, "end_time": required(&self.end)?,
                 "begdate": "", "enddate": "",
             }),
-            Operation::Bookings => json!({"page":self.page.ok_or_else(invalid)?,"size":self.size.ok_or_else(invalid)?}),
+            Operation::Bookings => {
+                json!({"page":self.page.ok_or_else(invalid)?,"size":self.size.ok_or_else(invalid)?})
+            }
         })
     }
 }
 
 fn endpoint(path: &str) -> Result<url::Url, Error> {
-    if !Operation::ALL.iter().any(|operation| operation.path() == path) {
-        return Err(Error::new("unsupported", "only the five fixed library read endpoints are allowed"));
+    if !Operation::ALL
+        .iter()
+        .any(|operation| operation.path() == path)
+    {
+        return Err(Error::new(
+            "unsupported",
+            "only the five fixed library read endpoints are allowed",
+        ));
     }
     url::Url::parse(&format!("{ORIGIN}{path}"))
         .map_err(|_| Error::new("transport", "cannot construct library endpoint"))
@@ -276,7 +296,10 @@ impl<'de> Deserialize<'de> for PrivateJson {
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("JSON without duplicate object members")
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
                 let mut result = PrivateJson(Value::Object(serde_json::Map::new()));
                 while let Some(key) = access.next_key::<String>()? {
                     let mut key = Zeroizing::new(key);
@@ -289,10 +312,17 @@ impl<'de> Deserialize<'de> for PrivateJson {
                 }
                 Ok(result)
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
                 let mut result = PrivateJson(Value::Array(Vec::new()));
                 while let Some(mut value) = access.next_element::<PrivateJson>()? {
-                    result.0.as_array_mut().expect("array").push(std::mem::take(&mut value.0));
+                    result
+                        .0
+                        .as_array_mut()
+                        .expect("array")
+                        .push(std::mem::take(&mut value.0));
                 }
                 Ok(result)
             }
@@ -342,12 +372,32 @@ impl Drop for PrivateJson {
 
 fn credential_member(key: &str) -> bool {
     const NAMES: &[&str] = &[
-        "token", "accesstoken", "refreshtoken", "idtoken", "ssotoken", "cas",
-        "cookie", "setcookie", "authorization", "cgauthorization", "password",
-        "passwd", "sessionid", "ticket", "execution", "csrf", "csrftoken",
-        "secret", "credential", "apikey", "clientsecret",
+        "token",
+        "accesstoken",
+        "refreshtoken",
+        "idtoken",
+        "ssotoken",
+        "cas",
+        "cookie",
+        "setcookie",
+        "authorization",
+        "cgauthorization",
+        "password",
+        "passwd",
+        "sessionid",
+        "ticket",
+        "execution",
+        "csrf",
+        "csrftoken",
+        "secret",
+        "credential",
+        "apikey",
+        "clientsecret",
     ];
-    let normalized = key.bytes().filter(|byte| !matches!(byte, b'-' | b'_')).map(|byte| byte.to_ascii_lowercase());
+    let normalized = key
+        .bytes()
+        .filter(|byte| !matches!(byte, b'-' | b'_'))
+        .map(|byte| byte.to_ascii_lowercase());
     NAMES.iter().any(|name| normalized.clone().eq(name.bytes()))
 }
 
@@ -371,13 +421,21 @@ fn fallback(reason: &'static str) -> Value {
         "raw_evidence":{"raw_withheld":true,"raw_withheld_reason":"authenticated_response_not_exportable"}})
 }
 
-fn parse_response(operation: Operation, status: u16, body: &[u8], token: &str) -> Result<Value, Error> {
+fn parse_response(
+    operation: Operation,
+    status: u16,
+    body: &[u8],
+    token: &str,
+) -> Result<Value, Error> {
     let http_success = (200..300).contains(&status);
     if status == 401 {
         return Ok(json!({"result":"session_expired"}));
     }
     if net::carries_secret(body, token) {
-        return Err(Error::new("sensitive_response_withheld", "library response contains credential material"));
+        return Err(Error::new(
+            "sensitive_response_withheld",
+            "library response contains credential material",
+        ));
     }
     let mut document = match serde_json::from_slice::<PrivateJson>(body) {
         Ok(value) => value,
@@ -385,7 +443,10 @@ fn parse_response(operation: Operation, status: u16, body: &[u8], token: &str) -
         Err(_) => return Ok(json!({"result":"upstream_error"})),
     };
     if private_response(&document.0, token) {
-        return Err(Error::new("sensitive_response_withheld", "library response contains credential material"));
+        return Err(Error::new(
+            "sensitive_response_withheld",
+            "library response contains credential material",
+        ));
     }
     match document.0.get("code").and_then(Value::as_i64) {
         Some(401) => return Ok(json!({"result":"session_expired"})),
@@ -454,8 +515,12 @@ struct LibbookClient {
 
 impl LibbookClient {
     fn http() -> Result<Client, Error> {
-        let certificate = reqwest::Certificate::from_pem(INTERMEDIATE)
-            .map_err(|_| Error::new("transport", "invalid pinned library intermediate certificate"))?;
+        let certificate = reqwest::Certificate::from_pem(INTERMEDIATE).map_err(|_| {
+            Error::new(
+                "transport",
+                "invalid pinned library intermediate certificate",
+            )
+        })?;
         Client::builder()
             .add_root_certificate(certificate)
             .https_only(true)
@@ -474,7 +539,12 @@ impl LibbookClient {
         })
     }
 
-    fn request(http: &Client, operation: Operation, token: &str, body: &Value) -> Result<reqwest::blocking::Request, Error> {
+    fn request(
+        http: &Client,
+        operation: Operation,
+        token: &str,
+        body: &Value,
+    ) -> Result<reqwest::blocking::Request, Error> {
         http.post(endpoint(operation.path())?)
             .header(reqwest::header::AUTHORIZATION, authorization(token)?)
             .header(reqwest::header::REFERER, REFERER)
@@ -487,45 +557,84 @@ impl LibbookClient {
     fn read(&self, operation: Operation, token: &str, body: &Value) -> Result<Value, Error> {
         let request = Self::request(&self.http, operation, token, body)?;
         let mut lease = net::acquire(&self.governor)?;
-        let mut response = match lease.start_request(|| self.http.execute(request))
-            .map_err(|_| Error::new("governor_denied", "library request admission unavailable"))? {
+        let mut response = match lease
+            .start_request(|| self.http.execute(request))
+            .map_err(|_| Error::new("governor_denied", "library request admission unavailable"))?
+        {
             Ok(response) => response,
             Err(_) => {
-                lease.finish(Outcome::NetworkFailure)
+                lease
+                    .finish(Outcome::NetworkFailure)
                     .map_err(|_| Error::new("governor_denied", "cannot settle library request"))?;
-                return Err(Error::new("network_error", "library HTTPS request failed; no retry"));
+                return Err(Error::new(
+                    "network_error",
+                    "library HTTPS request failed; no retry",
+                ));
             }
         };
         let status = response.status().as_u16();
-        let retry_after = response.headers().get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let header_challenge = response.headers().iter()
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let header_challenge = response
+            .headers()
+            .iter()
             .any(|(key, value)| net::challenge_header(key.as_str(), value.as_bytes()));
-        lease.observe_http_many(status, response.headers().get_all(reqwest::header::RETRY_AFTER)
-            .iter().map(|value| value.to_str().ok()), header_challenge)
+        lease
+            .observe_http_many(
+                status,
+                response
+                    .headers()
+                    .get_all(reqwest::header::RETRY_AFTER)
+                    .iter()
+                    .map(|value| value.to_str().ok()),
+                header_challenge,
+            )
             .map_err(|_| Error::new("governor_denied", "cannot persist library response status"))?;
         let mut cookies = net::IssuedCookies::new();
         for declaration in response.headers().get_all(reqwest::header::SET_COOKIE) {
             cookies.absorb(declaration.to_str().ok());
         }
         let mut bytes = Zeroizing::new(Vec::new());
-        let read = response.by_ref().take(BODY_LIMIT as u64 + 1).read_to_end(&mut bytes);
+        let read = response
+            .by_ref()
+            .take(BODY_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes);
         let network_failure = read.is_err() || bytes.len() > BODY_LIMIT;
         drop(response);
-        let assessment = crate::html::assess_challenge_body(&bytes, content_type.as_deref(), !network_failure);
-        let challenge = header_challenge || assessment == crate::html::ChallengeAssessment::Detected;
+        let assessment =
+            crate::html::assess_challenge_body(&bytes, content_type.as_deref(), !network_failure);
+        let challenge =
+            header_challenge || assessment == crate::html::ChallengeAssessment::Detected;
         let result = if status == 401 {
             parse_response(operation, status, &[], token)
         } else if status == 429 {
-            Err(Error::new("rate_limited", "library request was rate limited"))
+            Err(Error::new(
+                "rate_limited",
+                "library request was rate limited",
+            ))
         } else if challenge {
-            Err(Error::new("challenge_requires_human", "library challenge requires human review"))
+            Err(Error::new(
+                "challenge_requires_human",
+                "library challenge requires human review",
+            ))
         } else if network_failure {
-            Err(Error::new("network_error", "library response is incomplete or too large"))
+            Err(Error::new(
+                "network_error",
+                "library response is incomplete or too large",
+            ))
         } else if cookies.echoed(&bytes) {
-            Err(Error::new("sensitive_response_withheld", "library response contains issued credentials"))
+            Err(Error::new(
+                "sensitive_response_withheld",
+                "library response contains issued credentials",
+            ))
         } else if !net::classroom_json_mime(content_type.as_deref()) {
             if (200..300).contains(&status) {
                 Ok(fallback("unexpected_content_type"))
@@ -535,14 +644,23 @@ impl LibbookClient {
         } else {
             parse_response(operation, status, &bytes, token).and_then(|value| {
                 if cookies.echoed_value(&value) {
-                    Err(Error::new("sensitive_response_withheld", "library response contains issued credentials"))
+                    Err(Error::new(
+                        "sensitive_response_withheld",
+                        "library response contains issued credentials",
+                    ))
                 } else {
                     Ok(value)
                 }
             })
         };
         // Keep the lease through parsing and credential admission.
-        lease.finish(Outcome::Http { status, retry_after: retry_after.as_deref(), challenge, network_failure })
+        lease
+            .finish(Outcome::Http {
+                status,
+                retry_after: retry_after.as_deref(),
+                challenge,
+                network_failure,
+            })
             .map_err(|_| Error::new("governor_denied", "cannot settle library response"))?;
         result
     }
@@ -553,11 +671,16 @@ impl LibbookClient {
 pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     let result = (|| -> Result<Value, Error> {
         let input: Input<'_> = parse_object(input)?;
-        let payload: Payload = input.payload.map(|value| parse_object(value.get()))
-            .transpose()?.unwrap_or_default();
+        let payload: Payload = input
+            .payload
+            .map(|value| parse_object(value.get()))
+            .transpose()?
+            .unwrap_or_default();
         payload.validate(input.operation)?;
         if !online {
-            return Ok(json!({"result":"unsupported","reason":"online_required","network_performed":false}));
+            return Ok(
+                json!({"result":"unsupported","reason":"online_required","network_performed":false}),
+            );
         }
         let session = payload.session.as_ref().ok_or_else(invalid)?;
         let body = payload.body(input.operation)?;
@@ -568,7 +691,9 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     })();
     let mut value = match result {
         Ok(value) => value,
-        Err(error) => json!({"result":if error.code == "unsupported" {"unsupported"} else {"blocked"},"reason":error.code}),
+        Err(error) => {
+            json!({"result":if error.code == "unsupported" {"unsupported"} else {"blocked"},"reason":error.code})
+        }
     };
     value["write_performed"] = false.into();
     Ok(value)
@@ -719,10 +844,12 @@ fn reservation_request_preview(
                 "/v4/space/cancel"
             };
             (
-            path,
-            serde_json::to_string(&json!({"id": request.reservation_id.as_deref().ok_or_else(invalid_intent)?}))
+                path,
+                serde_json::to_string(
+                    &json!({"id": request.reservation_id.as_deref().ok_or_else(invalid_intent)?}),
+                )
                 .map_err(|_| invalid_intent())?,
-            false,
+                false,
             )
         }
     };
@@ -749,11 +876,20 @@ fn reservation_request_preview(
     }))
 }
 
-
 const ENDPOINTS: &[(&str, &str, &str, bool)] = &[
     ("v4_index_notice", "/v4/index/notice", "POST", false),
-    ("v4_index_bookingRules", "/v4/index/bookingRules", "POST", false),
-    ("v4_index_noticeDetail", "/v4/index/noticeDetail", "POST", false),
+    (
+        "v4_index_bookingRules",
+        "/v4/index/bookingRules",
+        "POST",
+        false,
+    ),
+    (
+        "v4_index_noticeDetail",
+        "/v4/index/noticeDetail",
+        "POST",
+        false,
+    ),
     ("v4_member_language", "/v4/member/language", "POST", false),
     ("v4_login_verify", "/v4/login/verify", "POST", false),
     ("v4_login_login", "/v4/login/login", "POST", true),
@@ -761,25 +897,75 @@ const ENDPOINTS: &[(&str, &str, &str, bool)] = &[
     ("v4_index_category", "/v4/index/category", "POST", false),
     ("v4_index_subscribe", "/v4/index/subscribe", "POST", false),
     ("v4_space_cancel", "/v4/space/cancel", "POST", false),
-    ("v4_space_studyCancel", "/v4/space/studyCancel", "POST", false),
+    (
+        "v4_space_studyCancel",
+        "/v4/space/studyCancel",
+        "POST",
+        false,
+    ),
     ("v4_space_signin", "/v4/space/signin", "POST", true),
     ("v4_space_studySign", "/v4/space/studySign", "POST", true),
     ("v4_space_leave", "/v4/space/leave", "POST", true),
     ("v4_space_checkout", "/v4/space/checkout", "POST", true),
     ("v4_seminar_leave", "/v4/seminar/leave", "POST", false),
     ("v4_seminar_cancel", "/v4/seminar/cancel", "POST", false),
-    ("apiLocker_lock_cancelBook", "/apiLocker/lock/cancelBook", "POST", false),
-    ("v4_Space_studyOpenTime", "/v4/Space/studyOpenTime", "POST", false),
-    ("v4_Space_studyOpenCheck", "/v4/Space/studyOpenCheck", "POST", false),
-    ("v4_Space_studyOpenOrder", "/v4/Space/studyOpenOrder", "POST", true),
+    (
+        "apiLocker_lock_cancelBook",
+        "/apiLocker/lock/cancelBook",
+        "POST",
+        false,
+    ),
+    (
+        "v4_Space_studyOpenTime",
+        "/v4/Space/studyOpenTime",
+        "POST",
+        false,
+    ),
+    (
+        "v4_Space_studyOpenCheck",
+        "/v4/Space/studyOpenCheck",
+        "POST",
+        false,
+    ),
+    (
+        "v4_Space_studyOpenOrder",
+        "/v4/Space/studyOpenOrder",
+        "POST",
+        true,
+    ),
     ("v4_activity_qr_scan", "/v4/activity/qr_scan", "POST", false),
     ("v4_activity_partake", "/v4/activity/partake", "POST", false),
-    ("reserve_index_scanLockerQRCode", "/reserve/index/scanLockerQRCode", "POST", true),
-    ("apiLocker_Lock_midwayPickUp", "/apiLocker/Lock/midwayPickUp", "POST", false),
-    ("apiLocker_Lock_closeBook", "/apiLocker/Lock/closeBook", "POST", false),
-    ("reserve_lostlocker_extract", "/reserve/lostlocker/extract", "POST", false),
+    (
+        "reserve_index_scanLockerQRCode",
+        "/reserve/index/scanLockerQRCode",
+        "POST",
+        true,
+    ),
+    (
+        "apiLocker_Lock_midwayPickUp",
+        "/apiLocker/Lock/midwayPickUp",
+        "POST",
+        false,
+    ),
+    (
+        "apiLocker_Lock_closeBook",
+        "/apiLocker/Lock/closeBook",
+        "POST",
+        false,
+    ),
+    (
+        "reserve_lostlocker_extract",
+        "/reserve/lostlocker/extract",
+        "POST",
+        false,
+    ),
     ("v4_seminar_signin", "/v4/seminar/signin", "POST", false),
-    ("v4_member_sendverify", "/v4/member/sendverify", "POST", true),
+    (
+        "v4_member_sendverify",
+        "/v4/member/sendverify",
+        "POST",
+        true,
+    ),
     ("v4_space_pcTopFor", "/v4/space/pcTopFor", "POST", false),
     ("v4_space_detail", "/v4/space/detail", "POST", false),
     ("v4_space_pick", "/v4/space/pick", "POST", false),
@@ -789,18 +975,58 @@ const ENDPOINTS: &[(&str, &str, &str, bool)] = &[
     ("v4_Space_seat", "/v4/Space/seat", "POST", false),
     ("v4_space_rule", "/v4/space/rule", "POST", false),
     ("v4_space_confirm", "/v4/space/confirm", "POST", true),
-    ("v4_member_checkStudyOpenTime", "/v4/member/checkStudyOpenTime", "POST", false),
-    ("v4_space_studyConfirm", "/v4/space/studyConfirm", "POST", true),
-    ("v4_member_collectseat", "/v4/member/collectseat", "POST", false),
-    ("v4_member_uncollectseat", "/v4/member/uncollectseat", "POST", false),
-    ("reserve_smartDevice_setLightStatus", "/reserve/smartDevice/setLightStatus", "POST", false),
-    ("reserve_smartDevice_setLightBrightness", "/reserve/smartDevice/setLightBrightness", "POST", false),
-    ("reserve_smartDevice_setRelayStatus", "/reserve/smartDevice/setRelayStatus", "POST", false),
+    (
+        "v4_member_checkStudyOpenTime",
+        "/v4/member/checkStudyOpenTime",
+        "POST",
+        false,
+    ),
+    (
+        "v4_space_studyConfirm",
+        "/v4/space/studyConfirm",
+        "POST",
+        true,
+    ),
+    (
+        "v4_member_collectseat",
+        "/v4/member/collectseat",
+        "POST",
+        false,
+    ),
+    (
+        "v4_member_uncollectseat",
+        "/v4/member/uncollectseat",
+        "POST",
+        false,
+    ),
+    (
+        "reserve_smartDevice_setLightStatus",
+        "/reserve/smartDevice/setLightStatus",
+        "POST",
+        false,
+    ),
+    (
+        "reserve_smartDevice_setLightBrightness",
+        "/reserve/smartDevice/setLightBrightness",
+        "POST",
+        false,
+    ),
+    (
+        "reserve_smartDevice_setRelayStatus",
+        "/reserve/smartDevice/setRelayStatus",
+        "POST",
+        false,
+    ),
     ("v4_space_qr_scan", "/v4/space/qr_scan", "POST", true),
     ("v4_space_qr_change", "/v4/space/qr_change", "POST", true),
     ("v4_space_qr_touch", "/v4/space/qr_touch", "POST", true),
     ("v4_member_studyTree", "/v4/member/studyTree", "POST", false),
-    ("v4_member_checkStudyOpenTime", "/v4/member/checkStudyOpenTime", "POST", false),
+    (
+        "v4_member_checkStudyOpenTime",
+        "/v4/member/checkStudyOpenTime",
+        "POST",
+        false,
+    ),
     ("v4_space_qr_wait", "/v4/space/qr_wait", "POST", true),
     ("v4_space_unwait", "/v4/space/unwait", "POST", false),
 ];
@@ -859,10 +1085,12 @@ fn beijing_key_day() -> Result<String, Error> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid_intent())?
         .as_secs() as i64;
-    Ok(chrono::DateTime::<chrono::Utc>::from_timestamp(seconds + 8 * 3600, 0)
-        .ok_or_else(invalid_intent)?
-        .format("%Y%m%d")
-        .to_string())
+    Ok(
+        chrono::DateTime::<chrono::Utc>::from_timestamp(seconds + 8 * 3600, 0)
+            .ok_or_else(invalid_intent)?
+            .format("%Y%m%d")
+            .to_string(),
+    )
 }
 
 fn action_plaintext(input: &ActionPreviewInput) -> Result<String, Error> {
@@ -915,13 +1143,12 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
         if request.operation != "endpoint" {
             return Err(invalid_intent());
         }
-        let (path, method, encrypted) =
-            endpoint_by_name(endpoint_name).ok_or_else(|| {
-                Error::new(
-                    "unsupported",
-                    "the selected endpoint is not in the recovered public-app allowlist",
-                )
-            })?;
+        let (path, method, encrypted) = endpoint_by_name(endpoint_name).ok_or_else(|| {
+            Error::new(
+                "unsupported",
+                "the selected endpoint is not in the recovered public-app allowlist",
+            )
+        })?;
         let fields = request.fields.as_ref().ok_or_else(invalid_intent)?;
         if fields.is_empty() || fields.len() > 32 {
             return Err(invalid_intent());
@@ -930,14 +1157,17 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
             if key.is_empty()
                 || key.chars().count() > MAX_IDENTITY
                 || key.chars().any(char::is_control)
-                || !matches!(value, Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_))
+                || !matches!(
+                    value,
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
+                )
             {
                 return Err(invalid_intent());
             }
-            if let Value::String(text) = value {
-                if text.chars().count() > 2000 || text.chars().any(char::is_control) {
-                    return Err(invalid_intent());
-                }
+            if let Value::String(text) = value
+                && (text.chars().count() > 2000 || text.chars().any(char::is_control))
+            {
+                return Err(invalid_intent());
             }
         }
         let plain = ordered_object(fields)?;
@@ -1002,13 +1232,17 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
             } else {
                 "/v4/member/uncollectseat"
             };
-            (path, format!("{{\"space_id\":{}}}", serde_json::to_string(space).unwrap()), false)
+            (
+                path,
+                format!("{{\"space_id\":{}}}", serde_json::to_string(space).unwrap()),
+                false,
+            )
         }
         _ => {
             return Err(Error::new(
                 "unsupported",
                 "libbook preview only reconstructs signin, leave, checkout, collect and uncollect",
-            ))
+            ));
         }
     };
     let preview_day = beijing_key_day()?;
@@ -1064,7 +1298,10 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         || payload.page.is_some()
         || payload.size.is_some()
         || request.previous_ledger.len() > MAX_LEDGER
-        || !request.previous_ledger.iter().all(|key| valid_ledger_key(key))
+        || !request
+            .previous_ledger
+            .iter()
+            .all(|key| valid_ledger_key(key))
     {
         return Err(invalid_intent());
     }
@@ -1079,9 +1316,15 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
         {
             return Err(invalid_intent());
         }
-    } else if payload.area_id.as_deref().is_none_or(|id| !valid_identity(id))
+    } else if payload
+        .area_id
+        .as_deref()
+        .is_none_or(|id| !valid_identity(id))
         || payload.day.as_deref().is_none_or(|day| !valid_day(day))
-        || payload.start.as_deref().is_none_or(|time| !valid_time(time))
+        || payload
+            .start
+            .as_deref()
+            .is_none_or(|time| !valid_time(time))
         || payload.end.as_deref().is_none_or(|time| !valid_time(time))
         || matches!((&payload.start, &payload.end), (Some(start), Some(end)) if start >= end)
         || payload.begdate.is_some()
@@ -1091,16 +1334,25 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     }
     match request.operation {
         Intent::Reserve => {
-            if payload.seat_id.as_deref().is_none_or(|seat| !valid_identity(seat))
+            if payload
+                .seat_id
+                .as_deref()
+                .is_none_or(|seat| !valid_identity(seat))
                 || request.reservation_id.is_some()
             {
                 return Err(invalid_intent());
             }
         }
         Intent::Cancel => {
-            let id = request.reservation_id.as_deref().ok_or_else(invalid_intent)?;
+            let id = request
+                .reservation_id
+                .as_deref()
+                .ok_or_else(invalid_intent)?;
             if !valid_identity(id)
-                || payload.seat_id.as_deref().is_none_or(|seat| !valid_identity(seat))
+                || payload
+                    .seat_id
+                    .as_deref()
+                    .is_none_or(|seat| !valid_identity(seat))
             {
                 return Err(invalid_intent());
             }
@@ -1222,9 +1474,12 @@ mod tests {
 
     #[test]
     fn libraries_preserve_nested_floor_availability() {
-        let value = parse(Operation::Libraries, json!({"code":0,"message":"操作成功","data":{"list":[
+        let value = parse(
+            Operation::Libraries,
+            json!({"code":0,"message":"操作成功","data":{"list":[
             {"id":"library-1","name":"测试馆","total_num":200,"free_num":50,"children":[
-                {"id":"floor-2","name":"二层","total_num":100,"free_num":25}]}]}}));
+                {"id":"floor-2","name":"二层","total_num":100,"free_num":25}]}]}}),
+        );
         assert_eq!(value["result"], "success");
         assert_eq!(value["entries"][0]["free_num"], 50);
         assert_eq!(value["entries"][0]["children"][0]["total_num"], 100);
@@ -1232,13 +1487,19 @@ mod tests {
 
     #[test]
     fn areas_accept_area_rows() {
-        let value = parse(Operation::Areas, json!({"code":0,"data":{"area":[{"id":"area-1","areaName":"阅览区"}]}}));
+        let value = parse(
+            Operation::Areas,
+            json!({"code":0,"data":{"area":[{"id":"area-1","areaName":"阅览区"}]}}),
+        );
         assert_eq!(value["entries"][0]["areaName"], "阅览区");
     }
 
     #[test]
     fn areas_accept_list_rows() {
-        let value = parse(Operation::Areas, json!({"code":0,"data":{"list":[{"id":"area-1","name":"阅览区"}]}}));
+        let value = parse(
+            Operation::Areas,
+            json!({"code":0,"data":{"list":[{"id":"area-1","name":"阅览区"}]}}),
+        );
         assert_eq!(value["entries"][0]["name"], "阅览区");
     }
 
@@ -1259,7 +1520,10 @@ mod tests {
 
     #[test]
     fn seats_accept_list_wrapper() {
-        let value = parse(Operation::Seats, json!({"code":0,"data":{"list":[{"seat_no":"003","status":0,"x":0,"y":1}]}}));
+        let value = parse(
+            Operation::Seats,
+            json!({"code":0,"data":{"list":[{"seat_no":"003","status":0,"x":0,"y":1}]}}),
+        );
         assert_eq!(value["entries"][0]["seat_no"], "003");
     }
 
@@ -1267,27 +1531,41 @@ mod tests {
     fn bookings_preserve_rows_and_source_total() {
         let rows = json!([{"id":"booking-1","seat_no":"001","day":"2026-11-20",
             "segment_start":"08:00","segment_end":"09:00","statusName":"已预约"}]);
-        let value = parse(Operation::Bookings, json!({"code":0,"data":{"data":rows,"total":7}}));
+        let value = parse(
+            Operation::Bookings,
+            json!({"code":0,"data":{"data":rows,"total":7}}),
+        );
         assert_eq!(value["entries"], rows);
         assert_eq!(value["total"], 7);
     }
 
     #[test]
     fn empty_rows_are_not_a_parser_failure() {
-        for operation in [Operation::Libraries, Operation::Areas, Operation::Seats, Operation::Bookings] {
+        for operation in [
+            Operation::Libraries,
+            Operation::Areas,
+            Operation::Seats,
+            Operation::Bookings,
+        ] {
             let data = match operation {
                 Operation::Bookings => json!({"data":[],"total":0}),
                 Operation::Seats => json!([]),
                 _ => json!({"list":[]}),
             };
-            assert_eq!(parse(operation, json!({"code":0,"data":data}))["result"], "empty");
+            assert_eq!(
+                parse(operation, json!({"code":0,"data":data}))["result"],
+                "empty"
+            );
         }
     }
 
     #[test]
     fn authorization_prefix_has_no_space_and_is_sensitive() {
         let header = authorization(TOKEN).unwrap();
-        assert_eq!(header.to_str().unwrap(), "bearersynthetic.library.credential");
+        assert_eq!(
+            header.to_str().unwrap(),
+            "bearersynthetic.library.credential"
+        );
         assert!(header.is_sensitive());
         for token in ["", "a b", "a\nb", "a\rb", "a:b", "汉字"] {
             assert!(authorization(token).is_err());
@@ -1301,55 +1579,114 @@ mod tests {
         let body = json!({"day":"2026-11-20"});
         let request = LibbookClient::request(&http, Operation::Libraries, TOKEN, &body).unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
-        assert_eq!(request.url().as_str(), "https://booking.lib.buaa.edu.cn/v4/space/pcTopFor");
-        assert_eq!(request.headers()[reqwest::header::AUTHORIZATION], "bearersynthetic.library.credential");
+        assert_eq!(
+            request.url().as_str(),
+            "https://booking.lib.buaa.edu.cn/v4/space/pcTopFor"
+        );
+        assert_eq!(
+            request.headers()[reqwest::header::AUTHORIZATION],
+            "bearersynthetic.library.credential"
+        );
         assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
         assert_eq!(request.headers()[reqwest::header::ORIGIN], REFERER);
         assert_eq!(request.headers()[reqwest::header::REFERER], REFERER);
-        assert_eq!(request.headers()[reqwest::header::CONTENT_TYPE], "application/json");
-        assert_eq!(serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(), body);
+        assert_eq!(
+            request.headers()[reqwest::header::CONTENT_TYPE],
+            "application/json"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(),
+            body
+        );
     }
 
     #[test]
     fn endpoints_admit_only_five_exact_read_paths() {
-        for operation in [Operation::Libraries, Operation::Areas, Operation::Area, Operation::Seats, Operation::Bookings] {
+        for operation in [
+            Operation::Libraries,
+            Operation::Areas,
+            Operation::Area,
+            Operation::Seats,
+            Operation::Bookings,
+        ] {
             let url = endpoint(operation.path()).unwrap();
             assert_eq!(url.scheme(), "https");
             assert_eq!(url.host_str(), Some("booking.lib.buaa.edu.cn"));
             assert_eq!(url.path(), operation.path());
         }
-        for path in ["/v4/login/user", "/v4/Space/book", "/v4/member/cancel", "/v4/space/map",
-            "/v4/Space/seat?delete=1", "/v4/Space/%73eat", "https://example.org/v4/Space/seat", "/v4/Space/../member/seat"] {
+        for path in [
+            "/v4/login/user",
+            "/v4/Space/book",
+            "/v4/member/cancel",
+            "/v4/space/map",
+            "/v4/Space/seat?delete=1",
+            "/v4/Space/%73eat",
+            "https://example.org/v4/Space/seat",
+            "/v4/Space/../member/seat",
+        ] {
             assert_eq!(endpoint(path).unwrap_err().code, "unsupported");
         }
     }
 
     #[test]
     fn business_errors_are_classified_without_upstream_message() {
-        let value = parse(Operation::Libraries, json!({"code":400,"message":"untrusted server text","data":{}}));
+        let value = parse(
+            Operation::Libraries,
+            json!({"code":400,"message":"untrusted server text","data":{}}),
+        );
         assert_eq!(value, json!({"result":"upstream_error"}));
-        assert_eq!(parse(Operation::Libraries, json!({"code":401,"message":"expired"}))["result"], "session_expired");
+        assert_eq!(
+            parse(
+                Operation::Libraries,
+                json!({"code":401,"message":"expired"})
+            )["result"],
+            "session_expired"
+        );
     }
 
     #[test]
     fn http_or_business_401_classifies_session_expiry() {
-        assert_eq!(parse_response(Operation::Libraries, 401, b"", TOKEN).unwrap()["result"], "session_expired");
-        assert_eq!(parse_response(Operation::Libraries, 403, br#"{"code":401}"#, TOKEN).unwrap()["result"], "session_expired");
-        assert_eq!(parse_response(Operation::Libraries, 403, br#"{"code":0,"data":{"list":[]}}"#, TOKEN).unwrap()["result"], "upstream_error");
+        assert_eq!(
+            parse_response(Operation::Libraries, 401, b"", TOKEN).unwrap()["result"],
+            "session_expired"
+        );
+        assert_eq!(
+            parse_response(Operation::Libraries, 403, br#"{"code":401}"#, TOKEN).unwrap()["result"],
+            "session_expired"
+        );
+        assert_eq!(
+            parse_response(
+                Operation::Libraries,
+                403,
+                br#"{"code":0,"data":{"list":[]}}"#,
+                TOKEN
+            )
+            .unwrap()["result"],
+            "upstream_error"
+        );
     }
 
     #[test]
     fn offline_without_session_has_no_network_and_no_write() {
         for operation in ["libraries", "areas", "area", "seats", "bookings"] {
-            let value = run(&json!({"operation":operation,"payload":{}}).to_string(), false).unwrap();
-            assert_eq!(value, json!({"result":"unsupported","reason":"online_required","network_performed":false,"write_performed":false}));
+            let value = run(
+                &json!({"operation":operation,"payload":{}}).to_string(),
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                value,
+                json!({"result":"unsupported","reason":"online_required","network_performed":false,"write_performed":false})
+            );
         }
     }
 
     #[test]
     fn strict_input_rejects_unknown_duplicate_and_positional_fields() {
         for input in [
-            r#"[]"#, r#"["libraries",{}]"#, r#"{"operation":"libraries","extra":1}"#,
+            r#"[]"#,
+            r#"["libraries",{}]"#,
+            r#"{"operation":"libraries","extra":1}"#,
             r#"{"operation":"libraries","operation":"libraries"}"#,
             r#"{"operation":"libraries","payload":[]}"#,
             r#"{"operation":"libraries","payload":null}"#,
@@ -1363,7 +1700,11 @@ mod tests {
             r#"{"operation":"libraries"} {}"#,
             r#"{"operation":"cancel","payload":{}}"#,
         ] {
-            assert_eq!(run(input, false).unwrap()["reason"], "invalid_input", "{input}");
+            assert_eq!(
+                run(input, false).unwrap()["reason"],
+                "invalid_input",
+                "{input}"
+            );
         }
     }
 
@@ -1383,7 +1724,10 @@ mod tests {
             json!({"operation":"bookings","payload":{"size":0}}),
             json!({"operation":"bookings","payload":{"page":1.5}}),
         ] {
-            assert_eq!(run(&input.to_string(), false).unwrap()["reason"], "invalid_input");
+            assert_eq!(
+                run(&input.to_string(), false).unwrap()["reason"],
+                "invalid_input"
+            );
         }
         assert!(valid_day("2028-02-29"));
     }
@@ -1391,24 +1735,53 @@ mod tests {
     #[test]
     fn request_bodies_match_the_read_protocol() {
         let payload: Payload = parse_object(r#"{"day":"2026-11-20","library_id":"lib-1","area_id":"area-1","start":"08:00","end":"09:00","page":2,"size":10}"#).unwrap();
-        assert_eq!(payload.body(Operation::Libraries).unwrap(), json!({"day":"2026-11-20"}));
-        assert_eq!(payload.body(Operation::Areas).unwrap(), json!({
-            "premisesIds": "lib-1", "date": "2026-11-20", "categoryIds": [], "storeyIds": [], "boutiqueIds": [],
-        }));
-        assert_eq!(payload.body(Operation::Area).unwrap(), json!({"id":"area-1"}));
-        assert_eq!(payload.body(Operation::Seats).unwrap(), json!({
-            "id": "area-1", "day": "2026-11-20", "label_id": [], "start_time": "08:00",
-            "end_time": "09:00", "begdate": "", "enddate": "",
-        }));
-        assert_eq!(payload.body(Operation::Bookings).unwrap(), json!({"page":2,"size":10}));
-        assert_eq!(Payload::default().body(Operation::Bookings).unwrap_err().code, "invalid_input");
+        assert_eq!(
+            payload.body(Operation::Libraries).unwrap(),
+            json!({"day":"2026-11-20"})
+        );
+        assert_eq!(
+            payload.body(Operation::Areas).unwrap(),
+            json!({
+                "premisesIds": "lib-1", "date": "2026-11-20", "categoryIds": [], "storeyIds": [], "boutiqueIds": [],
+            })
+        );
+        assert_eq!(
+            payload.body(Operation::Area).unwrap(),
+            json!({"id":"area-1"})
+        );
+        assert_eq!(
+            payload.body(Operation::Seats).unwrap(),
+            json!({
+                "id": "area-1", "day": "2026-11-20", "label_id": [], "start_time": "08:00",
+                "end_time": "09:00", "begdate": "", "enddate": "",
+            })
+        );
+        assert_eq!(
+            payload.body(Operation::Bookings).unwrap(),
+            json!({"page":2,"size":10})
+        );
+        assert_eq!(
+            Payload::default()
+                .body(Operation::Bookings)
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
     }
 
     #[test]
     fn missing_online_session_or_arguments_refuses_before_client() {
-        let value = run(r#"{"operation":"libraries","payload":{"day":"2026-11-20"}}"#, true).unwrap();
+        let value = run(
+            r#"{"operation":"libraries","payload":{"day":"2026-11-20"}}"#,
+            true,
+        )
+        .unwrap();
         assert_eq!(value["reason"], "invalid_input");
-        let value = run(&json!({"operation":"seats","payload":{"session":{"token":TOKEN}}}).to_string(), true).unwrap();
+        let value = run(
+            &json!({"operation":"seats","payload":{"session":{"token":TOKEN}}}).to_string(),
+            true,
+        )
+        .unwrap();
         assert_eq!(value["reason"], "invalid_input");
         assert!(!value.to_string().contains(TOKEN));
     }
@@ -1416,27 +1789,62 @@ mod tests {
     #[test]
     fn response_never_exports_literal_encoded_or_decoded_token() {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
-        for text in [TOKEN.to_owned(), STANDARD.encode(TOKEN), TOKEN.replace('.', "%2E")] {
-            let bytes = serde_json::to_vec(&json!({"code":0,"data":{"list":[{"name":text}]}})).unwrap();
-            assert_eq!(parse_response(Operation::Libraries, 200, &bytes, TOKEN).unwrap_err().code, "sensitive_response_withheld");
+        for text in [
+            TOKEN.to_owned(),
+            STANDARD.encode(TOKEN),
+            TOKEN.replace('.', "%2E"),
+        ] {
+            let bytes =
+                serde_json::to_vec(&json!({"code":0,"data":{"list":[{"name":text}]}})).unwrap();
+            assert_eq!(
+                parse_response(Operation::Libraries, 200, &bytes, TOKEN)
+                    .unwrap_err()
+                    .code,
+                "sensitive_response_withheld"
+            );
         }
-        let escaped = br#"{"code":0,"data":{"list":[{"name":"\u0073ynthetic.library.credential"}]}}"#;
-        assert_eq!(parse_response(Operation::Libraries, 200, escaped, TOKEN).unwrap_err().code, "sensitive_response_withheld");
-        let value = run(&json!({"operation":"libraries","payload":{"session":{"token":TOKEN}}}).to_string(), false).unwrap();
+        let escaped =
+            br#"{"code":0,"data":{"list":[{"name":"\u0073ynthetic.library.credential"}]}}"#;
+        assert_eq!(
+            parse_response(Operation::Libraries, 200, escaped, TOKEN)
+                .unwrap_err()
+                .code,
+            "sensitive_response_withheld"
+        );
+        let value = run(
+            &json!({"operation":"libraries","payload":{"session":{"token":TOKEN}}}).to_string(),
+            false,
+        )
+        .unwrap();
         assert!(!value.to_string().contains(TOKEN));
     }
 
     #[test]
     fn response_with_new_member_token_is_withheld() {
         let body = br#"{"code":0,"data":{"list":[],"member":{"token":"new-issued-credential"}}}"#;
-        assert_eq!(parse_response(Operation::Libraries, 200, body, TOKEN).unwrap_err().code, "sensitive_response_withheld");
+        assert_eq!(
+            parse_response(Operation::Libraries, 200, body, TOKEN)
+                .unwrap_err()
+                .code,
+            "sensitive_response_withheld"
+        );
     }
 
     #[test]
     fn response_with_nested_or_escaped_credential_alias_is_withheld() {
-        for name in ["access_token", "refreshToken", "Authorization", "cookie", "session-id", r"\u0061ccess_token"] {
-            let body = format!(r#"{{"code":0,"data":{{"list":[{{"detail":{{"{name}":"synthetic-issued-value"}}}}]}}}}"#);
-            let error = parse_response(Operation::Libraries, 200, body.as_bytes(), TOKEN).unwrap_err();
+        for name in [
+            "access_token",
+            "refreshToken",
+            "Authorization",
+            "cookie",
+            "session-id",
+            r"\u0061ccess_token",
+        ] {
+            let body = format!(
+                r#"{{"code":0,"data":{{"list":[{{"detail":{{"{name}":"synthetic-issued-value"}}}}]}}}}"#
+            );
+            let error =
+                parse_response(Operation::Libraries, 200, body.as_bytes(), TOKEN).unwrap_err();
             assert_eq!(error.code, "sensitive_response_withheld");
         }
     }
@@ -1464,17 +1872,29 @@ mod tests {
             (Operation::Area, json!([])),
             (Operation::Seats, json!({})),
             (Operation::Bookings, json!({"data":[]})),
-            (Operation::Bookings, json!({"data":[{"id":"one"}],"total":0})),
+            (
+                Operation::Bookings,
+                json!({"data":[{"id":"one"}],"total":0}),
+            ),
         ] {
-            assert_eq!(parse(operation, json!({"code":0,"data":data}))["result"], "fallback");
+            assert_eq!(
+                parse(operation, json!({"code":0,"data":data}))["result"],
+                "fallback"
+            );
         }
     }
 
     #[test]
     fn pinned_certificate_is_parsed_by_the_actual_client() {
         let certificate = openssl::x509::X509::from_pem(INTERMEDIATE).unwrap();
-        let name = certificate.subject_name().entries_by_nid(openssl::nid::Nid::COMMONNAME)
-            .next().unwrap().data().to_string().unwrap();
+        let name = certificate
+            .subject_name()
+            .entries_by_nid(openssl::nid::Nid::COMMONNAME)
+            .next()
+            .unwrap()
+            .data()
+            .to_string()
+            .unwrap();
         assert_eq!(name, "GlobalSign GCC R3 DV TLS CA 2020");
         assert!(LibbookClient::http().is_ok());
     }
@@ -1487,8 +1907,16 @@ mod tests {
         assert_eq!(variants.len(), 5);
         for variant in variants {
             let payload = &variant["properties"]["payload"];
-            assert!(payload["required"].as_array().unwrap().contains(&json!("session")));
-            assert_eq!(payload["properties"]["session"]["additionalProperties"], false);
+            assert!(
+                payload["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("session"))
+            );
+            assert_eq!(
+                payload["properties"]["session"]["additionalProperties"],
+                false
+            );
         }
     }
 
@@ -1517,12 +1945,24 @@ mod tests {
         let plain = br#"{"query":"q","id":"B1"}"#;
         assert_eq!(
             libbook_aes_json(plain, "20261202").unwrap(),
-            ["Ojak", "Euh6", "ib7L", "22Fn", "hOQF", "otZ6", "dn4i", "cxxk", "aQ4Z", "uZq2", "uqQ="].concat()
+            [
+                "Ojak", "Euh6", "ib7L", "22Fn", "hOQF", "otZ6", "dn4i", "cxxk", "aQ4Z", "uZq2",
+                "uqQ="
+            ]
+            .concat()
         );
         let signin = preview(r#"{"operation":"signin","id":"B1","query":"q"}"#, false).unwrap();
-        let day = signin["request_preview"]["encryption"]["key_day"].as_str().unwrap();
-        assert_eq!(signin["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/signin");
-        assert_eq!(signin["request_preview"]["body"]["aesjson"], libbook_aes_json(plain, day).unwrap());
+        let day = signin["request_preview"]["encryption"]["key_day"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            signin["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/signin"
+        );
+        assert_eq!(
+            signin["request_preview"]["body"]["aesjson"],
+            libbook_aes_json(plain, day).unwrap()
+        );
         assert_eq!(signin["request_preview"]["sent"], false);
         assert_eq!(signin["network_requests_performed"], false);
         let located: ActionPreviewInput = serde_json::from_str(
@@ -1542,11 +1982,15 @@ mod tests {
             "https://booking.lib.buaa.edu.cn/v4/space/checkout"
         );
         let collect = preview(r#"{"operation":"collect","space_id":"S-9"}"#, false).unwrap();
-        assert_eq!(collect["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/member/collectseat");
+        assert_eq!(
+            collect["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/member/collectseat"
+        );
         assert_eq!(collect["request_preview"]["body"]["space_id"], "S-9");
         assert!(collect["request_preview"]["encryption"].is_null());
         assert_eq!(
-            preview(r#"{"operation":"uncollect","space_id":"S-9"}"#, false).unwrap()["request_preview"]["url"],
+            preview(r#"{"operation":"uncollect","space_id":"S-9"}"#, false).unwrap()["request_preview"]
+                ["url"],
             "https://booking.lib.buaa.edu.cn/v4/member/uncollectseat"
         );
         assert!(preview(r#"{"operation":"studySign","id":"B1"}"#, false).is_err());
@@ -1565,7 +2009,10 @@ mod tests {
             scanned["request_preview"]["url"],
             "https://booking.lib.buaa.edu.cn/v4/space/qr_scan"
         );
-        assert_eq!(scanned["request_preview"]["encryption"]["cipher"], "AES-128-CBC");
+        assert_eq!(
+            scanned["request_preview"]["encryption"]["cipher"],
+            "AES-128-CBC"
+        );
         assert_eq!(scanned["request_preview"]["sent"], false);
         let plain = preview(
             r#"{"operation":"endpoint","endpoint":"v4_space_unwait","fields":[["seat_id","S-9"],["wait_id","W-1"]]}"#,
@@ -1575,16 +2022,20 @@ mod tests {
         assert_eq!(plain["request_preview"]["body"]["seat_id"], "S-9");
         assert_eq!(plain["request_preview"]["body"]["wait_id"], "W-1");
         assert!(plain["request_preview"]["encryption"].is_null());
-        assert!(preview(
-            r#"{"operation":"endpoint","endpoint":"v4_member_unknown","fields":[["id","1"]]}"#,
-            false,
-        )
-        .is_err());
-        assert!(preview(
-            r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[]}"#,
-            false,
-        )
-        .is_err());
+        assert!(
+            preview(
+                r#"{"operation":"endpoint","endpoint":"v4_member_unknown","fields":[["id","1"]]}"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                r#"{"operation":"endpoint","endpoint":"v4_space_qr_scan","fields":[]}"#,
+                false,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1599,19 +2050,31 @@ mod tests {
         assert_eq!(first["remote_request"], false);
         assert_eq!(first["network_requests_performed"], false);
         assert_eq!(first["remote_postcondition"], "unknown");
-        assert_eq!(first["required_gate"], "live_library_token_and_seat_availability_recheck");
+        assert_eq!(
+            first["required_gate"],
+            "live_library_token_and_seat_availability_recheck"
+        );
         assert_eq!(first["request_preview"]["method"], "POST");
-        assert_eq!(first["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/confirm");
+        assert_eq!(
+            first["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/confirm"
+        );
         let study = reservation(
             r#"{"operation":"reserve","payload":{"kind":"study","seat_id":"S-9","begdate":"2026-12-02","enddate":"2026-12-05"}}"#,
             false,
         )
         .unwrap();
-        assert_eq!(study["request_preview"]["url"], "https://booking.lib.buaa.edu.cn/v4/space/studyConfirm");
+        assert_eq!(
+            study["request_preview"]["url"],
+            "https://booking.lib.buaa.edu.cn/v4/space/studyConfirm"
+        );
         assert_eq!(study["request_preview"]["sent"], false);
         assert_eq!(study["network_requests_performed"], false);
         assert_eq!(first["request_preview"]["sent"], false);
-        assert_eq!(first["request_preview"]["encryption"]["cipher"], "AES-128-CBC");
+        assert_eq!(
+            first["request_preview"]["encryption"]["cipher"],
+            "AES-128-CBC"
+        );
         assert!(first["request_preview"]["body"]["aesjson"].is_string());
         let key = first["idempotency_key"].as_str().unwrap().to_owned();
         assert_eq!(key.len(), 64);
@@ -1634,9 +2097,15 @@ mod tests {
         assert_eq!(cancel["admitted"], true);
 
         let replay = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":[key.clone()]});
-        assert_eq!(reservation(&replay.to_string(), false).unwrap()["admitted"], false);
+        assert_eq!(
+            reservation(&replay.to_string(), false).unwrap()["admitted"],
+            false
+        );
         let reconfirm = json!({"operation":"reserve","payload":{"area_id":"A-1","day":"2026-12-02","start":"09:00","end":"11:00","seat_id":"S-9"},"previous_ledger":[key],"reconfirm":true});
-        assert_eq!(reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+        assert_eq!(
+            reservation(&reconfirm.to_string(), false).unwrap()["reconfirmed"],
+            true
+        );
     }
 
     #[test]
@@ -1654,5 +2123,4 @@ mod tests {
             assert_eq!(outcome.unwrap_err().code, "invalid_input", "{input}");
         }
     }
-
 }

@@ -605,19 +605,19 @@ fn parse_fetch_input(input: &str) -> Result<FetchInput, Error> {
             ));
         }
     }
-    if let Some(blob_sha) = parsed.blob_sha.as_deref() {
-        if !learning::valid_upstream_sha(blob_sha) {
-            return Err(learning::invalid_input(
-                "the reviewed blob identity is not a valid Git object SHA",
-            ));
-        }
+    if let Some(blob_sha) = parsed.blob_sha.as_deref()
+        && !learning::valid_upstream_sha(blob_sha)
+    {
+        return Err(learning::invalid_input(
+            "the reviewed blob identity is not a valid Git object SHA",
+        ));
     }
-    if let Some(mode) = parsed.mode.as_deref() {
-        if !matches!(mode, "100644" | "100755") {
-            return Err(learning::invalid_input(
-                "only the reviewed mode of a regular file can be retrieved",
-            ));
-        }
+    if let Some(mode) = parsed.mode.as_deref()
+        && !matches!(mode, "100644" | "100755")
+    {
+        return Err(learning::invalid_input(
+            "only the reviewed mode of a regular file can be retrieved",
+        ));
     }
     Ok(parsed)
 }
@@ -1449,12 +1449,12 @@ fn questions_from_question_set(
                 "a question identifier must be positive",
             ));
         }
-        if let Some(chapter) = parsed.chapter {
-            if chapter <= 0 {
-                return Err(learning::invalid_input(
-                    "a question chapter must be positive",
-                ));
-            }
+        if let Some(chapter) = parsed.chapter
+            && chapter <= 0
+        {
+            return Err(learning::invalid_input(
+                "a question chapter must be positive",
+            ));
         }
         if parsed.question.trim().is_empty() || parsed.question.len() > learning::MAX_QUESTION_BYTES
         {

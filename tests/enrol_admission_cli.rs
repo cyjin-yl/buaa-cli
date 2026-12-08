@@ -16,9 +16,18 @@ fn parse(source: &str, content_type: Option<&str>) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["result"], "parsed");
     value["data"].clone()
@@ -93,7 +102,10 @@ fn visible_challenge_and_safe_quoted_parameter_keep_their_distinctions() {
     let challenge = parse("<input name=captcha>", Some("text/html; charset=utf-8"));
     assert!(reason(&challenge).contains("challenge detected"));
     let safe = "<p>ordinary server response</p>";
-    let value = parse(safe, Some("text/html; note=\"a;charset=gbk\"; charset=utf-8"));
+    let value = parse(
+        safe,
+        Some("text/html; note=\"a;charset=gbk\"; charset=utf-8"),
+    );
     assert_eq!(value["body_base64"], STANDARD.encode(safe));
 }
 
@@ -157,7 +169,9 @@ fn bogus_comment_cannot_hide_a_late_stylesheet() {
         assert_eq!(value["body_withheld"], true);
     }
     let control = format!("<!doctype html>{prefix}");
-    assert!(reason(&parse(&control, Some("text/html; charset=utf-8"))).contains("challenge detected"));
+    assert!(
+        reason(&parse(&control, Some("text/html; charset=utf-8"))).contains("challenge detected")
+    );
 }
 
 #[test]

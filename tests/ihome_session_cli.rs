@@ -4,7 +4,7 @@
 //! enabled `--online` case is invalid at the local-input boundary so it must
 //! be refused before the network factory runs, and no refusal may echo the
 //! supplied credentials.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -101,7 +101,10 @@ fn disabled_session_reports_disabled_for_both_reads() {
             &["ihome", "session"][..],
             &["ihome", "session", "--online"][..],
         ] {
-            let output = invoke(args, serde_json::to_vec(&session(&read)).unwrap().as_slice());
+            let output = invoke(
+                args,
+                serde_json::to_vec(&session(&read)).unwrap().as_slice(),
+            );
             assert_disabled(&output);
         }
     }
@@ -164,7 +167,7 @@ fn unauthorization_refuses_before_any_authentication_attempt() {
 #[test]
 fn typed_intent_must_match_exactly() {
     for intent in [
-        format!("LOGIN other-operator ihome"),
+        "LOGIN other-operator ihome".to_string(),
         format!("RESUME {USERNAME} ihome"),
         format!("LOGIN {USERNAME}"),
         format!("LOGIN {USERNAME} smart"),
@@ -325,7 +328,10 @@ fn wrong_operations_refuse_before_network() {
         assert_refused(&output);
     }
     let mut missing_op = session(&list_read(true));
-    missing_op["read"].as_object_mut().unwrap().remove("operation");
+    missing_op["read"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation");
     assert_refused(&invoke(
         &["ihome", "session", "--online"],
         serde_json::to_vec(&missing_op).unwrap().as_slice(),
@@ -366,7 +372,10 @@ fn session_envelope_requires_object_shape() {
 fn missing_or_mistyped_envelope_fields_refuse() {
     let base = session(&list_read(true));
     let mut missing_authorized = base.clone();
-    missing_authorized.as_object_mut().unwrap().remove("authorized");
+    missing_authorized
+        .as_object_mut()
+        .unwrap()
+        .remove("authorized");
     let mut missing_username = base.clone();
     missing_username.as_object_mut().unwrap().remove("username");
     let mut missing_password = base.clone();
@@ -464,5 +473,3 @@ fn existing_list_detail_dispatch_remains_unchanged() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
-
-

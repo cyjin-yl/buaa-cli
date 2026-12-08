@@ -554,9 +554,7 @@ pub(crate) fn prepare_generated_subtitle(
     })
 }
 
-pub(crate) fn prepare_subtitle(
-    request: &ReplayInput,
-) -> Result<Option<PreparedSubtitle>, Error> {
+pub(crate) fn prepare_subtitle(request: &ReplayInput) -> Result<Option<PreparedSubtitle>, Error> {
     let Some(subtitles) = request.subtitles.as_ref() else {
         return Ok(None);
     };

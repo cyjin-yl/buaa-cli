@@ -42,6 +42,7 @@ fn blocked(reason: &'static str) -> Value {
 
 /// The protected command owns this string for the whole invocation. Screening
 /// borrows every spelling; it never copies a cookie into an ordinary Value.
+#[allow(clippy::type_complexity)]
 struct CookieGuard<'a> {
     cookie: &'a str,
     screen: Option<&'a dyn Fn(&[u8]) -> bool>,
@@ -935,6 +936,7 @@ impl Client {
         })
     }
 
+    #[allow(clippy::type_complexity)]
     fn selected(
         &self,
         requested_term: &str,
@@ -950,7 +952,9 @@ impl Client {
             // most once and still refuses cooldown or competing ownership.
             crate::net::acquire(&self.governor).map_err(|_| ())
         } else {
-            self.governor.try_acquire(RequestKind::Interactive).map_err(|_| ())
+            self.governor
+                .try_acquire(RequestKind::Interactive)
+                .map_err(|_| ())
         };
         let mut lease = match admission {
             Ok(lease) => lease,
@@ -978,7 +982,9 @@ impl Client {
                 if lease.finish_without_request().is_err() {
                     return blocked("cannot settle yjsxk read admission; request not sent");
                 }
-                return blocked("yjsxk session cookie expired before transmission; request not sent");
+                return blocked(
+                    "yjsxk session cookie expired before transmission; request not sent",
+                );
             }
             Ok(Some(Err(_))) => {
                 if lease.finish(Outcome::NetworkFailure).is_err() {
@@ -1650,7 +1656,8 @@ mod tests {
         };
         let clean = observation(br#"{"xkjgList":[{"XNXQDM":"20261","BJDM":"course-a"}]}"#);
         assert_eq!(admit(clean, "20261", &guard).output["result"], "completed");
-        let echo = observation(br#"{"xkjgList":[{"XNXQDM":"20261","BJDM":"issued-example-\u003937"}]}"#);
+        let echo =
+            observation(br#"{"xkjgList":[{"XNXQDM":"20261","BJDM":"issued-example-\u003937"}]}"#);
         assert_eq!(admit(echo, "20261", &guard).output["result"], "blocked");
     }
 
@@ -1753,7 +1760,12 @@ mod tests {
         };
         let admission = admit(observation(body), "20261", &guard);
         assert_eq!(admission.output["result"], "blocked");
-        assert!(!admission.output.to_string().contains("synthetic-sign-on-carry"));
+        assert!(
+            !admission
+                .output
+                .to_string()
+                .contains("synthetic-sign-on-carry")
+        );
     }
 
     #[test]

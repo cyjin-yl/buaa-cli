@@ -1245,7 +1245,10 @@ pub(crate) mod learning {
             // from the entries and the commit declares exactly that tree, so the
             // fixture exercises the real pinned-resolution path.
             let root = "bb24489403b15ee7f5f89370a166f08f90323c22";
-            let revision = &Revision { commit: "abababababababababababababababababababab", tree: root };
+            let revision = &Revision {
+                commit: "abababababababababababababababababababab",
+                tree: root,
+            };
             let commit = json!({"sha":revision.commit,
                 "commit":{"tree":{"sha":root}},"author":{"login":"course-owner"},
                 "committer":{"login":"web-flow"}})
@@ -1253,9 +1256,11 @@ pub(crate) mod learning {
             // A root-level file only: every directory object a tree declares
             // must hash to its own content, so a synthetic child directory
             // would have to carry a real object identifier.
-            let body = format!(r#"{{"sha":"{root}","truncated":false,"tree":[
+            let body = format!(
+                r#"{{"sha":"{root}","truncated":false,"tree":[
                 {{"path":"note.txt","mode":"100644","type":"blob","sha":"1d3a06547c706bd0f75b130edecf4832295bba6b","size":6}}
-            ]}}"#);
+            ]}}"#
+            );
             let branch = spec.commit_url().unwrap();
             let old = retained_json(&branch, b"{\"sha\":\"old-branch-evidence\"}");
             fixture.cache.save(&old).unwrap();
@@ -1271,7 +1276,7 @@ pub(crate) mod learning {
                     commit.as_bytes(),
                 ))
                 .unwrap();
-            let immutable = spec.tree_at(&root).unwrap();
+            let immutable = spec.tree_at(root).unwrap();
             fixture
                 .cache
                 .save(&retained_json(&immutable, body.as_bytes()))
@@ -1326,7 +1331,10 @@ pub(crate) mod learning {
                 .save(&retained_json(&branch_url, branch_commit.as_bytes()))
                 .unwrap();
             let root = "bb24489403b15ee7f5f89370a166f08f90323c22";
-            let revision = &Revision { commit: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", tree: root };
+            let revision = &Revision {
+                commit: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                tree: root,
+            };
             let pinned = json!({"sha":revision.commit,
                 "commit":{"tree":{"sha":root}},"author":{"login":"course-owner"},
                 "committer":{"login":"web-flow"}})
@@ -1338,12 +1346,17 @@ pub(crate) mod learning {
                     pinned.as_bytes(),
                 ))
                 .unwrap();
-            let body = format!(r#"{{"sha":"{root}","truncated":false,"tree":[
+            let body = format!(
+                r#"{{"sha":"{root}","truncated":false,"tree":[
                 {{"path":"note.txt","mode":"100644","type":"blob","sha":"1d3a06547c706bd0f75b130edecf4832295bba6b","size":6}}
-            ]}}"#);
+            ]}}"#
+            );
             fixture
                 .cache
-                .save(&retained_json(&spec.tree_at(&root).unwrap(), body.as_bytes()))
+                .save(&retained_json(
+                    &spec.tree_at(root).unwrap(),
+                    body.as_bytes(),
+                ))
                 .unwrap();
             let output = with_resolved_revision(
                 &fixture.cache,
@@ -1423,34 +1436,32 @@ pub(crate) mod learning {
                     spec,
                     revision,
                     true,
-                    |response, identity, url| {
-                        match action {
-                            "inventory" => inventory_output(
-                                spec,
-                                super::super::TYPE_LABEL,
-                                url,
-                                response,
-                                identity,
-                                &super::super::classify,
-                            ),
-                            "search" => search_output(
-                                spec,
-                                super::super::TYPE_LABEL,
-                                url,
-                                response,
-                                identity,
-                                "note",
-                                &super::super::classify,
-                            ),
-                            _ => degraded_admission_output(
-                                spec,
-                                super::super::RAW_TYPE_LABEL,
-                                "note.txt",
-                                response,
-                                identity,
-                                identity.tree_error().unwrap_or("upstream_parse"),
-                            ),
-                        }
+                    |response, identity, url| match action {
+                        "inventory" => inventory_output(
+                            spec,
+                            super::super::TYPE_LABEL,
+                            url,
+                            response,
+                            identity,
+                            &super::super::classify,
+                        ),
+                        "search" => search_output(
+                            spec,
+                            super::super::TYPE_LABEL,
+                            url,
+                            response,
+                            identity,
+                            "note",
+                            &super::super::classify,
+                        ),
+                        _ => degraded_admission_output(
+                            spec,
+                            super::super::RAW_TYPE_LABEL,
+                            "note.txt",
+                            response,
+                            identity,
+                            identity.tree_error().unwrap_or("upstream_parse"),
+                        ),
                     },
                 )
                 .unwrap();
@@ -1690,11 +1701,9 @@ pub(crate) mod learning {
                 element
                     .attr("type")
                     .is_some_and(|value| value.eq_ignore_ascii_case("password"))
-                    || ["name", "id", "autocomplete"].iter().any(|attribute| {
-                        element
-                            .attr(attribute)
-                            .is_some_and(|value| private_name(value))
-                    })
+                    || ["name", "id", "autocomplete"]
+                        .iter()
+                        .any(|attribute| element.attr(attribute).is_some_and(private_name))
             });
         }
         false
@@ -1784,6 +1793,7 @@ pub(crate) mod learning {
             format!("https://github.com/{}/{}", self.owner, self.name)
         }
 
+        #[cfg(test)]
         fn commit_url(&self) -> Result<Url, Error> {
             self.commit_url_at(self.branch)
         }
@@ -3284,6 +3294,7 @@ pub(crate) mod learning {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn verified_blob_output(
         spec: &SourceSpec,
         type_label: &str,
@@ -3335,6 +3346,7 @@ pub(crate) mod learning {
         Ok(output)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn raw_output_at(
         spec: &SourceSpec,
         type_label: &str,
@@ -3886,12 +3898,12 @@ pub(crate) mod learning {
                     ));
                 }
             }
-            if let Some(options) = &question.options {
-                if options.is_empty() || options.len() > MAX_OPTIONS {
-                    return Err(invalid_input(
-                        "a practice question carries an invalid option list",
-                    ));
-                }
+            if let Some(options) = &question.options
+                && (options.is_empty() || options.len() > MAX_OPTIONS)
+            {
+                return Err(invalid_input(
+                    "a practice question carries an invalid option list",
+                ));
             }
             if question.key_source != "local_material"
                 && question.key_source != "operator_supplied"
@@ -4690,26 +4702,26 @@ fn parse_fetch_input(input: &str) -> Result<FetchInput, Error> {
             "a material download requires the immutable tree, blob, mode and size the operator reviewed",
         ));
     }
-    if let Some(tree_sha) = parsed.tree_sha.as_deref() {
-        if !learning::valid_upstream_sha(tree_sha) {
-            return Err(learning::invalid_input(
-                "the reviewed tree identity is not a valid Git object SHA",
-            ));
-        }
+    if let Some(tree_sha) = parsed.tree_sha.as_deref()
+        && !learning::valid_upstream_sha(tree_sha)
+    {
+        return Err(learning::invalid_input(
+            "the reviewed tree identity is not a valid Git object SHA",
+        ));
     }
-    if let Some(blob_sha) = parsed.blob_sha.as_deref() {
-        if !learning::valid_upstream_sha(blob_sha) {
-            return Err(learning::invalid_input(
-                "the reviewed blob identity is not a valid Git object SHA",
-            ));
-        }
+    if let Some(blob_sha) = parsed.blob_sha.as_deref()
+        && !learning::valid_upstream_sha(blob_sha)
+    {
+        return Err(learning::invalid_input(
+            "the reviewed blob identity is not a valid Git object SHA",
+        ));
     }
-    if let Some(mode) = parsed.mode.as_deref() {
-        if !matches!(mode, "100644" | "100755") {
-            return Err(learning::invalid_input(
-                "only the reviewed mode of a regular file can be retrieved",
-            ));
-        }
+    if let Some(mode) = parsed.mode.as_deref()
+        && !matches!(mode, "100644" | "100755")
+    {
+        return Err(learning::invalid_input(
+            "only the reviewed mode of a regular file can be retrieved",
+        ));
     }
     Ok(parsed)
 }
@@ -4770,65 +4782,67 @@ enum Admission {
 /// refused before any byte request is made.
 pub fn fetch(input: &str, online: bool) -> Result<Value, Error> {
     let request = parse_fetch_input(input)?;
-    let admission = learning::with_revision_tree(&SOURCE, &REVISION, online, |response, identity, _| {
-        match identity.tree() {
-            Some(admitted) => {
-                let tree_sha = admitted.tree_sha.as_str();
-                let entries = admitted.entries.as_slice();
-                let Some(entry) = entries.iter().find(|entry| entry.path == request.path) else {
-                    return Ok(Admission::Refused(Error::new(
-                        "path_not_in_inventory",
-                        "the requested path is not present in the reviewed material inventory",
-                    )));
-                };
-                let Some(size) = entry.size else {
-                    return Ok(Admission::Refused(Error::new(
-                        "path_not_in_inventory",
-                        "the requested path is not present in the reviewed material inventory",
-                    )));
-                };
-                let Some(mode) = entry
-                    .kind()
-                    .filter(|kind| *kind == "file")
-                    .map(|_| entry.mode.as_str())
-                else {
-                    return Ok(Admission::Refused(learning::invalid_input(
-                        "only regular inventory files can be retrieved",
-                    )));
-                };
-                if request.tree_sha.as_deref() != Some(tree_sha)
-                    || request.blob_sha.as_deref() != Some(entry.sha.as_str())
-                    || request.mode.as_deref() != Some(mode)
-                    || request.size != Some(size)
-                {
-                    return Ok(Admission::Refused(learning::authorization_required(
-                        "the requested material does not match the reviewed immutable identity",
-                    )));
+    let admission =
+        learning::with_revision_tree(&SOURCE, &REVISION, online, |response, identity, _| {
+            match identity.tree() {
+                Some(admitted) => {
+                    let tree_sha = admitted.tree_sha.as_str();
+                    let entries = admitted.entries.as_slice();
+                    let Some(entry) = entries.iter().find(|entry| entry.path == request.path)
+                    else {
+                        return Ok(Admission::Refused(Error::new(
+                            "path_not_in_inventory",
+                            "the requested path is not present in the reviewed material inventory",
+                        )));
+                    };
+                    let Some(size) = entry.size else {
+                        return Ok(Admission::Refused(Error::new(
+                            "path_not_in_inventory",
+                            "the requested path is not present in the reviewed material inventory",
+                        )));
+                    };
+                    let Some(mode) = entry
+                        .kind()
+                        .filter(|kind| *kind == "file")
+                        .map(|_| entry.mode.as_str())
+                    else {
+                        return Ok(Admission::Refused(learning::invalid_input(
+                            "only regular inventory files can be retrieved",
+                        )));
+                    };
+                    if request.tree_sha.as_deref() != Some(tree_sha)
+                        || request.blob_sha.as_deref() != Some(entry.sha.as_str())
+                        || request.mode.as_deref() != Some(mode)
+                        || request.size != Some(size)
+                    {
+                        return Ok(Admission::Refused(learning::authorization_required(
+                            "the requested material does not match the reviewed immutable identity",
+                        )));
+                    }
+                    let class = classify(&entry.path);
+                    if !class.retrieval_allowed()
+                        || learning::blob_is_answer_material(entries, entry.sha.as_str(), &classify)
+                    {
+                        return Ok(Admission::Refused(learning::answer_material_forbidden()));
+                    }
+                    Ok(Admission::Classified {
+                        class,
+                        tree_sha: tree_sha.to_owned(),
+                        blob_sha: entry.sha.clone(),
+                        size,
+                        license: learning::verified_license(&SOURCE, entries),
+                    })
                 }
-                let class = classify(&entry.path);
-                if !class.retrieval_allowed()
-                    || learning::blob_is_answer_material(entries, entry.sha.as_str(), &classify)
-                {
-                    return Ok(Admission::Refused(learning::answer_material_forbidden()));
-                }
-                Ok(Admission::Classified {
-                    class,
-                    tree_sha: tree_sha.to_owned(),
-                    blob_sha: entry.sha.clone(),
-                    size,
-                    license: learning::verified_license(&SOURCE, entries),
-                })
+                None => Ok(Admission::Degraded(learning::degraded_admission_output(
+                    &SOURCE,
+                    RAW_TYPE_LABEL,
+                    &request.path,
+                    response,
+                    identity,
+                    identity.tree_error().unwrap_or("upstream_parse"),
+                )?)),
             }
-            None => Ok(Admission::Degraded(learning::degraded_admission_output(
-                &SOURCE,
-                RAW_TYPE_LABEL,
-                &request.path,
-                response,
-                identity,
-                identity.tree_error().unwrap_or("upstream_parse"),
-            )?)),
-        }
-    })?;
+        })?;
     match admission {
         Admission::Degraded(output) => Ok(output),
         Admission::Refused(error) => Err(error),

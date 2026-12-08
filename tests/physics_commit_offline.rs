@@ -101,7 +101,10 @@ fn commit_returns_a_bounded_unverified_receipt() {
     let saved = preview(&target);
     let receipt = value(&commit(&binding(&saved), &target, &[], false));
     assert_eq!(receipt["result"], "commit_admitted");
-    assert_eq!(receipt["commit_scope"], "caller_owned_ledger_admission_only");
+    assert_eq!(
+        receipt["commit_scope"],
+        "caller_owned_ledger_admission_only"
+    );
     assert_eq!(receipt["direction"], "select");
     assert_eq!(receipt["confirmed_digest"], saved["preview_digest"]);
     assert_eq!(receipt["remote_request"], false);

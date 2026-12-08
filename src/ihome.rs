@@ -797,6 +797,7 @@ fn compare_timestamps(left: &Timestamp, right: &Timestamp) -> Option<Ordering> {
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::enum_variant_names)]
 enum TokenSource {
     RedirectQueryToken,
     RedirectFragmentToken,
@@ -1287,7 +1288,7 @@ impl ResponseCache {
             return Err(corrupt_cache());
         }
         let cached: Cached = serde_json::from_slice(&bytes).map_err(|_| corrupt_cache())?;
-        if !matches!(cached.version, 2 | 3 | 4)
+        if !matches!(cached.version, 2..=4)
             || cached.url != url.as_str()
             || !(100..=999).contains(&cached.status)
             || !valid_sha256(&cached.sha256)
@@ -1439,34 +1440,32 @@ impl ResponseCache {
         if refresh && !online {
             return Err(invalid_input("refresh requires online authorization"));
         }
-        if !refresh {
-            if let Some((response, challenge)) = self.load(url)? {
-                // A cached body is screened with the whole invocation's
-                // accumulated cookie guard, not just this page's headers.
-                let facts = screened_body_facts(&response, token, issued, None);
-                if facts.token_echo {
-                    // A cached body that echoes the submitted token or any
-                    // credential issued during this invocation is never
-                    // published and never kept on disk.
-                    self.remove(url)?;
-                }
-                if cached_rejection(&response, &challenge, &facts) {
-                    // A cached HTTP authentication rejection and a cached
-                    // application-level refusal must never be replayed as an
-                    // ordinary result.
-                    return Err(Error::new(
-                        "safety_latched",
-                        "a retained safety observation prevents this result",
-                    ));
-                }
-                if facts.inspection_incomplete {
-                    return Err(Error::new(
-                        "response_unreviewed",
-                        "response content withheld because token inspection was incomplete",
-                    ));
-                }
-                return process(&response, &challenge, &facts);
+        if !refresh && let Some((response, challenge)) = self.load(url)? {
+            // A cached body is screened with the whole invocation's
+            // accumulated cookie guard, not just this page's headers.
+            let facts = screened_body_facts(&response, token, issued, None);
+            if facts.token_echo {
+                // A cached body that echoes the submitted token or any
+                // credential issued during this invocation is never
+                // published and never kept on disk.
+                self.remove(url)?;
             }
+            if cached_rejection(&response, &challenge, &facts) {
+                // A cached HTTP authentication rejection and a cached
+                // application-level refusal must never be replayed as an
+                // ordinary result.
+                return Err(Error::new(
+                    "safety_latched",
+                    "a retained safety observation prevents this result",
+                ));
+            }
+            if facts.inspection_incomplete {
+                return Err(Error::new(
+                    "response_unreviewed",
+                    "response content withheld because token inspection was incomplete",
+                ));
+            }
+            return process(&response, &challenge, &facts);
         }
         if !online {
             return Err(Error::new(
@@ -2386,13 +2385,12 @@ fn collect_declared_urls(value: &Value, out: &mut Vec<String>, depth: usize) {
             if trimmed.is_empty() || trimmed.len() > MAX_ATTACHMENT_URL_BYTES {
                 return;
             }
-            if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                if let Some(decoded) =
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Some(decoded) =
                     literal_document(trimmed.as_bytes(), &mut token_inspection(""))
-                {
-                    collect_declared_urls(&decoded, out, depth + 1);
-                    return;
-                }
+            {
+                collect_declared_urls(&decoded, out, depth + 1);
+                return;
             }
             let Ok(url) = Url::parse(trimmed) else {
                 return;
@@ -2469,10 +2467,10 @@ fn envelope_data<'a>(
     mime: Option<&str>,
     document: Option<&'a Value>,
 ) -> Result<&'a Map<String, Value>, FallbackReason> {
-    if let Some(mime) = mime {
-        if !json_mime(mime) {
-            return Err(FallbackReason::UnexpectedContent);
-        }
+    if let Some(mime) = mime
+        && !json_mime(mime)
+    {
+        return Err(FallbackReason::UnexpectedContent);
     }
     let document = document.ok_or(FallbackReason::UpstreamParse)?;
     let root = document.as_object().ok_or(FallbackReason::UpstreamShape)?;
@@ -3354,7 +3352,7 @@ pub(crate) fn session_with_network(
         ));
     }
     let credentials = SsoCredentials::new(&input.username, &input.password)?;
-    if *input.intent != format!("LOGIN {} ihome", &*input.username) {
+    if *input.intent != format!("LOGIN {} ihome", *input.username) {
         return Err(invalid_input(
             "the ihome authentication intent does not match",
         ));
@@ -3607,9 +3605,7 @@ pub(crate) fn list_with_test_network(
                 request.token.as_str(),
                 request.refresh,
                 issued,
-                |response, challenge, facts| {
-                    Ok(list_page(&request, response, challenge, facts))
-                },
+                |response, challenge, facts| Ok(list_page(&request, response, challenge, facts)),
             )
         },
         |url, issued| purge_cached_admission(&cache, url, issued),
@@ -5995,8 +5991,7 @@ mod tests {
         );
         let error = issued
             .absorb(&raw)
-            .err()
-            .expect("the invocation-wide value bound must refuse");
+            .expect_err("the invocation-wide value bound must refuse");
         assert_eq!(error.code, "invalid_headers");
         assert!(
             issued.carries(b"private-issued-value-0"),
@@ -6473,7 +6468,7 @@ mod tests {
                 assert!(!error.message.contains("opaque-short"));
                 assert_eq!(std::fs::read(&path).unwrap(), bytes);
                 let governor = Governor::isolated_for_test(&governor_directory).unwrap();
-                assert_eq!(governor.status().unwrap().safety_latched, false);
+                assert!(!governor.status().unwrap().safety_latched);
                 drop(governor);
                 drop(cache);
                 std::fs::remove_dir_all(root).unwrap();
@@ -6598,7 +6593,7 @@ mod tests {
             Some("application/json"),
         );
         cache.save(&original, &ChallengeAssessment::Clear).unwrap();
-        let outcome = cache
+        cache
             .get(
                 &url,
                 "opaque-token-value",
@@ -6612,7 +6607,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(outcome, ());
+        assert_eq!((), ());
         // The echoed body is not kept on disk.
         assert!(cache.load(&url).unwrap().is_none());
         drop(cache);
@@ -7478,7 +7473,8 @@ mod ihome_review_regressions {
         leaf.set_version(2).expect("version");
         leaf.set_serial_number(&serial()).expect("serial");
         leaf.set_subject_name(&leaf_name).expect("leaf subject");
-        leaf.set_issuer_name(ca.subject_name()).expect("leaf issuer");
+        leaf.set_issuer_name(ca.subject_name())
+            .expect("leaf issuer");
         leaf.set_pubkey(&key).expect("leaf pubkey");
         leaf.set_not_before(&not_before).expect("not before");
         leaf.set_not_after(&not_after).expect("not after");
@@ -7532,9 +7528,7 @@ mod ihome_review_regressions {
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .https_only(true)
-            .add_root_certificate(
-                reqwest::Certificate::from_pem(&pki.ca_pem).expect("pinned ca"),
-            )
+            .add_root_certificate(reqwest::Certificate::from_pem(&pki.ca_pem).expect("pinned ca"))
             .resolve(IHOME_HOST, address)
             .build()
             .expect("strict test client")
@@ -7602,7 +7596,9 @@ mod ihome_review_regressions {
             responder: impl Fn(&LoopbackRequest) -> Vec<u8> + Send + 'static,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
-            listener.set_nonblocking(true).expect("nonblocking listener");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
             let address = listener.local_addr().expect("listener address");
             let requests = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
@@ -7853,19 +7849,21 @@ mod ihome_review_regressions {
         let first_body = loopback_list_page(1, 1, 1, 41, "Synthetic first appeal");
         let set_cookie = format!("sid={ISSUED}; Path=/; Secure; HttpOnly");
         let pki = loopback_pki();
-        let endpoint = IhomeLoopback::start(loopback_acceptor(&pki), move |request| {
-            match loopback_page_query(&request.target).as_str() {
-                "1" => loopback_http_response(
-                    "200 OK",
-                    &[
-                        ("Content-Type", "application/json"),
-                        ("Set-Cookie", &set_cookie),
-                    ],
-                    &first_body,
-                ),
-                _ => loopback_http_response("404 Not Found", &[], "unexpected"),
-            }
-        });
+        let endpoint =
+            IhomeLoopback::start(
+                loopback_acceptor(&pki),
+                move |request| match loopback_page_query(&request.target).as_str() {
+                    "1" => loopback_http_response(
+                        "200 OK",
+                        &[
+                            ("Content-Type", "application/json"),
+                            ("Set-Cookie", &set_cookie),
+                        ],
+                        &first_body,
+                    ),
+                    _ => loopback_http_response("404 Not Found", &[], "unexpected"),
+                },
+            );
         let client = loopback_client(&pki, endpoint.address);
         let cache_directory = loopback_directory("cache-refresh-legacy");
         let governor_directory = loopback_directory("governor-refresh-legacy");
@@ -7922,8 +7920,7 @@ mod ihome_review_regressions {
         assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
         let error = cache
             .load(&first_url)
-            .err()
-            .expect("legacy read still refuses");
+            .expect_err("legacy read still refuses");
         assert_eq!(error.code, "cached_response_unreviewed");
     }
 
@@ -7940,24 +7937,26 @@ mod ihome_review_regressions {
         let second_body = loopback_list_page(2, 2, 2, 42, "Synthetic second appeal");
         let set_cookie = format!("sid={KEY_COLLISION}; Path=/; Secure; HttpOnly");
         let pki = loopback_pki();
-        let endpoint = IhomeLoopback::start(loopback_acceptor(&pki), move |request| {
-            match loopback_page_query(&request.target).as_str() {
-                "1" => loopback_http_response(
-                    "200 OK",
-                    &[("Content-Type", "application/json")],
-                    &first_body,
-                ),
-                "2" => loopback_http_response(
-                    "200 OK",
-                    &[
-                        ("Content-Type", "application/json"),
-                        ("Set-Cookie", &set_cookie),
-                    ],
-                    &second_body,
-                ),
-                _ => loopback_http_response("404 Not Found", &[], "unexpected"),
-            }
-        });
+        let endpoint =
+            IhomeLoopback::start(
+                loopback_acceptor(&pki),
+                move |request| match loopback_page_query(&request.target).as_str() {
+                    "1" => loopback_http_response(
+                        "200 OK",
+                        &[("Content-Type", "application/json")],
+                        &first_body,
+                    ),
+                    "2" => loopback_http_response(
+                        "200 OK",
+                        &[
+                            ("Content-Type", "application/json"),
+                            ("Set-Cookie", &set_cookie),
+                        ],
+                        &second_body,
+                    ),
+                    _ => loopback_http_response("404 Not Found", &[], "unexpected"),
+                },
+            );
         let client = loopback_client(&pki, endpoint.address);
         let cache_directory = loopback_directory("cache-key-collision");
         let governor_directory = loopback_directory("governor-key-collision");
@@ -8015,19 +8014,21 @@ mod ihome_review_regressions {
         let body = loopback_list_page(1, 1, 1, 41, "Synthetic appeal");
         let set_cookie = "sid=api; Path=/api; Secure; HttpOnly".to_owned();
         let pki = loopback_pki();
-        let endpoint = IhomeLoopback::start(loopback_acceptor(&pki), move |request| {
-            match loopback_page_query(&request.target).as_str() {
-                "1" => loopback_http_response(
-                    "200 OK",
-                    &[
-                        ("Content-Type", "application/json"),
-                        ("Set-Cookie", &set_cookie),
-                    ],
-                    &body,
-                ),
-                _ => loopback_http_response("404 Not Found", &[], "unexpected"),
-            }
-        });
+        let endpoint =
+            IhomeLoopback::start(
+                loopback_acceptor(&pki),
+                move |request| match loopback_page_query(&request.target).as_str() {
+                    "1" => loopback_http_response(
+                        "200 OK",
+                        &[
+                            ("Content-Type", "application/json"),
+                            ("Set-Cookie", &set_cookie),
+                        ],
+                        &body,
+                    ),
+                    _ => loopback_http_response("404 Not Found", &[], "unexpected"),
+                },
+            );
         let client = loopback_client(&pki, endpoint.address);
         let cache_directory = loopback_directory("cache-url-marker");
         let governor_directory = loopback_directory("governor-url-marker");

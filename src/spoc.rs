@@ -808,7 +808,12 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             "inco endpoints use the operation/sqlid preview form",
         ));
     }
-    if request.data.len() > 32 || request.fields.as_ref().is_some_and(|fields| fields.len() > 32) {
+    if request.data.len() > 32
+        || request
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.len() > 32)
+    {
         return Err(invalid_inventory());
     }
     if request.fields.is_some() && !request.data.is_empty() {
@@ -836,14 +841,17 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             || key.is_empty()
             || key.chars().count() > MAX_INVENTORY_IDENTITY
             || key.chars().any(char::is_control)
-            || !matches!(value, Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_))
+            || !matches!(
+                value,
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
+            )
         {
             return Err(invalid_inventory());
         }
-        if let Value::String(text) = &value {
-            if text.chars().count() > 2000 || text.chars().any(char::is_control) {
-                return Err(invalid_inventory());
-            }
+        if let Value::String(text) = &value
+            && (text.chars().count() > 2000 || text.chars().any(char::is_control))
+        {
+            return Err(invalid_inventory());
         }
         validated.push((key, value));
     }
@@ -855,7 +863,9 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
     let (url, body, content_type) = if wrapper == 1 {
         let mut form = String::new();
         for (key, value) in &validated {
-            let Some(text) = scalar_wire(value) else { continue };
+            let Some(text) = scalar_wire(value) else {
+                continue;
+            };
             if !form.is_empty() {
                 form.push('&');
             }
@@ -864,11 +874,17 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
             form.push_str(&urlencode(&text));
         }
         headers["Content-Type"] = json!("application/x-www-form-urlencoded");
-        (format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path), form, "form")
+        (
+            format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path),
+            form,
+            "form",
+        )
     } else if method == "GET" {
         let mut query = String::new();
         for (key, value) in &validated {
-            let Some(text) = scalar_wire(value) else { continue };
+            let Some(text) = scalar_wire(value) else {
+                continue;
+            };
             if !query.is_empty() {
                 query.push('&');
             }
@@ -880,14 +896,21 @@ fn direct_preview(input: &str) -> Result<Value, Error> {
         let url = if query.is_empty() {
             format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path)
         } else {
-            format!("https://spoc.buaa.edu.cn/spocnewht{}{separator}{query}", request.path)
+            format!(
+                "https://spoc.buaa.edu.cn/spocnewht{}{separator}{query}",
+                request.path
+            )
         };
         headers["Content-Type"] = json!("application/x-www-form-urlencoded");
         (url, String::new(), "query")
     } else {
         let body = ordered_object(&validated)?;
         headers["Content-Type"] = json!("application/json");
-        (format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path), body, "json")
+        (
+            format!("https://spoc.buaa.edu.cn/spocnewht{}", request.path),
+            body,
+            "json",
+        )
     };
     let bytes = body.as_bytes();
     Ok(json!({
@@ -1286,18 +1309,14 @@ mod tests {
     #[test]
     fn direct_preview_covers_the_recovered_endpoint_table() {
         assert_eq!(endpoint_table::ENDPOINTS.len(), 371);
-        let post = preview(
-            r#"{"path":"/sys/logout","method":"POST","fields":[]}"#,
-        )
-        .unwrap();
+        let post = preview(r#"{"path":"/sys/logout","method":"POST","fields":[]}"#).unwrap();
         assert_eq!(post["type"], "spoc_direct_request_preview");
         assert_eq!(post["wrapper"], "direct");
         assert_eq!(post["request_preview"]["body"], json!({}));
         assert_eq!(post["request_preview"]["sent"], false);
-        let get = preview(
-            r#"{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]]}"#,
-        )
-        .unwrap();
+        let get =
+            preview(r#"{"path":"/component/getSsyx","method":"GET","fields":[["yxdm","01"]]}"#)
+                .unwrap();
         assert_eq!(
             get["request_preview"]["url"],
             "https://spoc.buaa.edu.cn/spocnewht/component/getSsyx?yxdm=01"
@@ -1309,14 +1328,11 @@ mod tests {
         .unwrap();
         assert_eq!(form["wrapper"], "selfRequest");
         assert_eq!(form["request_preview"]["body"], "id=1");
-        assert!(preview(
-            r#"{"path":"/not-recovered","method":"POST","fields":[]}"#,
-        )
-        .is_err());
-        assert!(preview(
-            r#"{"path":"/sys/login","method":"POST","fields":[["password","secret"]]}"#,
-        )
-        .is_err());
+        assert!(preview(r#"{"path":"/not-recovered","method":"POST","fields":[]}"#,).is_err());
+        assert!(
+            preview(r#"{"path":"/sys/login","method":"POST","fields":[["password","secret"]]}"#,)
+                .is_err()
+        );
     }
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1602,9 +1618,16 @@ mod tests {
 
         // An already-admitted key is refused unless explicitly reconfirmed.
         let replay = json!({"course_id":"C-101","previous_ledger":[key.clone()]});
-        assert_eq!(inventory(&replay.to_string(), false).unwrap()["admitted"], false);
-        let reconfirm = json!({"course_id":"C-101","previous_ledger":[key.clone()],"reconfirm":true});
-        assert_eq!(inventory(&reconfirm.to_string(), false).unwrap()["reconfirmed"], true);
+        assert_eq!(
+            inventory(&replay.to_string(), false).unwrap()["admitted"],
+            false
+        );
+        let reconfirm =
+            json!({"course_id":"C-101","previous_ledger":[key.clone()],"reconfirm":true});
+        assert_eq!(
+            inventory(&reconfirm.to_string(), false).unwrap()["reconfirmed"],
+            true
+        );
 
         // Every identity field changes the key; absent and null agree.
         let with_sub = inventory(r#"{"course_id":"C-101","sub_id":"S-9"}"#, false).unwrap();
@@ -1627,7 +1650,11 @@ mod tests {
             r#"{"course_id":"C","github_token":"t"}"#,
             r#"{"course_id":"C","unknown":1}"#,
         ] {
-            assert_eq!(inventory(input, false).unwrap_err().code, "invalid_input", "{input}");
+            assert_eq!(
+                inventory(input, false).unwrap_err().code,
+                "invalid_input",
+                "{input}"
+            );
         }
     }
 

@@ -213,11 +213,7 @@ fn known_token_prefix(source: &str) -> bool {
             .take_while(|c| c.is_ascii_digit())
             .count();
         let tail = at + 3 + digits;
-        if digits >= 4
-            && tail < bytes.len()
-            && bytes[tail] == b'-'
-            && token_run(tail + 1) >= 8
-        {
+        if digits >= 4 && tail < bytes.len() && bytes[tail] == b'-' && token_run(tail + 1) >= 8 {
             return true;
         }
     }
@@ -283,16 +279,12 @@ fn credential_construct(source: &str) -> bool {
                     if credentialish_assignment(key, rest) {
                         return true;
                     }
-                } else if source[key_end..at]
-                    .bytes()
-                    .all(|b| b.is_ascii_whitespace())
+                } else if source[key_end..at].bytes().all(|b| b.is_ascii_whitespace())
                     && credentialish_key(key)
                     && rest
                         .chars()
                         .next()
-                        .is_some_and(|c| {
-                            c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '[')
-                        })
+                        .is_some_and(|c| c.is_ascii_digit() || matches!(c, '"' | '\'' | '{' | '['))
                 {
                     return true;
                 }
@@ -337,8 +329,7 @@ fn export_safe_body(bytes: &[u8]) -> bool {
         return false;
     };
     if credential_construct(source)
-        || decode_numeric_entities(source)
-            .is_some_and(|decoded| credential_construct(&decoded))
+        || decode_numeric_entities(source).is_some_and(|decoded| credential_construct(&decoded))
     {
         return false;
     }
@@ -429,15 +420,15 @@ pub(super) fn surface(mode: CacheMode, page: &str) -> Result<Value, Error> {
         bind_source(&client, &mut attribution)?;
     }
     let target = Url::parse(raw).map_err(|_| unavailable())?;
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            describe_college_surface(response, "soft", attribution)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| describe_college_surface(response, "soft", attribution),
+        )
 }
 
 fn listing_url(client: &ArchiveClient, page: u32) -> Result<Url, Error> {
@@ -487,59 +478,61 @@ pub(super) fn list(mode: CacheMode, query: &ListQuery) -> Result<Value, Error> {
     let (client, mut attribution) = bound_client(mode)?;
     bind_source(&client, &mut attribution)?;
     let target = listing_url(&client, page)?;
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            let html = college_html(response)?;
-            let document = match parse_notice_list(&html, &target) {
-                Ok(document) => document,
-                Err(_) if is_safe_public_fallback_document(response, &html) => {
-                    let mut value = html_fallback(
-                        response,
-                        "announcements_list",
-                        "soft",
-                        "soft_listing_selector_contract",
-                    );
-                    value["category"] = json!("tzgg");
-                    value["page"] = json!(page);
-                    return Ok(value);
-                }
-                Err(error) => return Err(error),
-            };
-            super::refuse_unsafe_listing(response, &html)?;
-            let entries: Vec<_> = document
-                .entries
-                .iter()
-                .filter(|entry| entry_in_scope(entry, &since, &until, &query.r#match))
-                .collect();
-            Ok(json!({
-                "schema_version":1,
-                "type":"announcements_list",
-                "result":"listing_snapshot",
-                "publisher":PUBLISHER,
-                "college":"soft",
-                "category":"tzgg",
-                "listing_label":"通知公告",
-                "page":page,
-                "document_title":document.title,
-                "filters":{"since":since,"until":until,"match":query.r#match},
-                "entries":entries,
-                "entry_count":entries.len(),
-                "directory_attribution":attribution,
-                "completeness":{
-                    "scope":"single_college_selected_page",
-                    "pagination":"source_advertised_ordinal_only; no automatic traversal",
-                    "other_colleges":"not_covered",
-                    "dates":"source YYYY.MM.DD; missing, invalid or ambiguous stays null",
-                    "summaries":"source direct a/p excerpt; not original full text"
-                },
-                "retrieval":retrieval(response)
-            }))
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| {
+                let html = college_html(response)?;
+                let document = match parse_notice_list(&html, &target) {
+                    Ok(document) => document,
+                    Err(_) if is_safe_public_fallback_document(response, &html) => {
+                        let mut value = html_fallback(
+                            response,
+                            "announcements_list",
+                            "soft",
+                            "soft_listing_selector_contract",
+                        );
+                        value["category"] = json!("tzgg");
+                        value["page"] = json!(page);
+                        return Ok(value);
+                    }
+                    Err(error) => return Err(error),
+                };
+                super::refuse_unsafe_listing(response, &html)?;
+                let entries: Vec<_> = document
+                    .entries
+                    .iter()
+                    .filter(|entry| entry_in_scope(entry, &since, &until, &query.r#match))
+                    .collect();
+                Ok(json!({
+                    "schema_version":1,
+                    "type":"announcements_list",
+                    "result":"listing_snapshot",
+                    "publisher":PUBLISHER,
+                    "college":"soft",
+                    "category":"tzgg",
+                    "listing_label":"通知公告",
+                    "page":page,
+                    "document_title":document.title,
+                    "filters":{"since":since,"until":until,"match":query.r#match},
+                    "entries":entries,
+                    "entry_count":entries.len(),
+                    "directory_attribution":attribution,
+                    "completeness":{
+                        "scope":"single_college_selected_page",
+                        "pagination":"source_advertised_ordinal_only; no automatic traversal",
+                        "other_colleges":"not_covered",
+                        "dates":"source YYYY.MM.DD; missing, invalid or ambiguous stays null",
+                        "summaries":"source direct a/p excerpt; not original full text"
+                    },
+                    "retrieval":retrieval(response)
+                }))
+            },
+        )
 }
 
 pub(super) fn article(mode: CacheMode, raw: &str, source_page: u32) -> Result<Value, Error> {
@@ -598,30 +591,32 @@ pub(super) fn article(mode: CacheMode, raw: &str, source_page: u32) -> Result<Va
             },
         ));
     }
-    client.with_cache_mode(mode).get_with_archive_status_and_persistence(
-        &target,
-        false,
-        |_, _| false,
-        |_, response| export_safe_body(&response.body),
-        |response| {
-            let html = college_html(response)?;
-            let mut output = match normalize(response, &html) {
-                Ok(value) => value,
-                Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
-                    response,
-                    "announcements_article",
-                    "soft",
-                    "soft_article_selector_contract",
-                ),
-                Err(error) => return Err(error),
-            };
-            output["publisher"] = json!(PUBLISHER);
-            output["college"] = json!("soft");
-            output["directory_attribution"] = attribution;
-            output["source_listing"] = listing;
-            Ok(output)
-        },
-    )
+    client
+        .with_cache_mode(mode)
+        .get_with_archive_status_and_persistence(
+            &target,
+            false,
+            |_, _| false,
+            |_, response| export_safe_body(&response.body),
+            |response| {
+                let html = college_html(response)?;
+                let mut output = match normalize(response, &html) {
+                    Ok(value) => value,
+                    Err(_) if is_safe_public_fallback_document(response, &html) => html_fallback(
+                        response,
+                        "announcements_article",
+                        "soft",
+                        "soft_article_selector_contract",
+                    ),
+                    Err(error) => return Err(error),
+                };
+                output["publisher"] = json!(PUBLISHER);
+                output["college"] = json!("soft");
+                output["directory_attribution"] = attribution;
+                output["source_listing"] = listing;
+                Ok(output)
+            },
+        )
 }
 
 fn normalize(response: &crate::net::Response, document: &Html) -> Result<Value, Error> {
@@ -718,9 +713,9 @@ fn normalize(response: &crate::net::Response, document: &Html) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::{CacheStatus, Response};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use crate::net::{CacheStatus, Response};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
@@ -881,7 +876,10 @@ mod tests {
         let source = listing_response(PAGE);
         let base = Url::parse(SOFT_NOTICES_URL).unwrap();
         let document = college_html(&source).unwrap();
-        assert_eq!(parse_notice_list(&document, &base).unwrap().entries.len(), 1);
+        assert_eq!(
+            parse_notice_list(&document, &base).unwrap().entries.len(),
+            1
+        );
         assert!(
             advertised_page_url(
                 &source.body,
@@ -1019,7 +1017,6 @@ mod tests {
         );
         assert!(evidence["raw_html"].is_null());
 
-
         const COMPACT: &str = r#"<title>通知公告</title><div class="nymain"><div class="w16"><div class="ny-right"><div class="notice-board"><div><ul><li><a href="../../info/1095/42.htm">Fixture</a></li></ul></div></div></div></div></div><script>var s = {token:"x"};</script>"#;
         let compact = super::html_fallback(
             &listing_response(COMPACT),
@@ -1040,7 +1037,10 @@ mod tests {
                 "soft",
                 "soft_listing_selector_contract",
             );
-            assert!(output["raw_html"].is_null(), "{whitespace:?} gap must withhold");
+            assert!(
+                output["raw_html"].is_null(),
+                "{whitespace:?} gap must withhold"
+            );
         }
     }
 }

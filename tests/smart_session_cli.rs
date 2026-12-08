@@ -2,7 +2,7 @@
 //! Every case below must settle without reaching the network or the governor:
 //! only the disabled valid input exits successfully, and every refusal must
 //! report a structured error while never echoing the supplied credentials.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -55,7 +55,10 @@ fn assert_no_credentials(output: &Output) {
 /// A refusal is a nonzero structured JSON error on stderr with no stdout. The
 /// exact code is implementation-owned; only the failure shape is pinned here.
 fn assert_refused(output: &Output) {
-    assert!(!output.status.success(), "session input must be refused, not served");
+    assert!(
+        !output.status.success(),
+        "session input must be refused, not served"
+    );
     assert!(output.stdout.is_empty());
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(error["error"].is_string());
@@ -79,7 +82,10 @@ fn disabled_session_reports_disabled_without_network_or_credentials() {
         &["smart", "session"][..],
         &["smart", "session", "--online"][..],
     ] {
-        let output = invoke(args, serde_json::to_vec(&session(&read)).unwrap().as_slice());
+        let output = invoke(
+            args,
+            serde_json::to_vec(&session(&read)).unwrap().as_slice(),
+        );
         assert!(output.status.success());
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["result"], "disabled");
@@ -111,7 +117,10 @@ fn unauthorization_refuses_before_any_authentication_attempt() {
         } else {
             &["smart", "session"][..]
         };
-        assert_refused(&invoke(args, serde_json::to_vec(&payload).unwrap().as_slice()));
+        assert_refused(&invoke(
+            args,
+            serde_json::to_vec(&payload).unwrap().as_slice(),
+        ));
     }
 }
 
@@ -120,8 +129,7 @@ fn mismatched_typed_intent_refuses() {
     let mut library_intent_mismatch = session(&classrooms_read());
     library_intent_mismatch["intent"] = json!(format!("LOGIN {} smart library", USERNAME));
     let mut username_intent_mismatch = session(&library_read());
-    username_intent_mismatch["intent"] =
-        json!(format!("LOGIN other-operator smart library"));
+    username_intent_mismatch["intent"] = json!("LOGIN other-operator smart library".to_string());
     let mut wrong_verb = session(&classrooms_read());
     wrong_verb["intent"] = json!(format!("RESUME {} smart classrooms", USERNAME));
     let mut missing_service = session(&classrooms_read());
@@ -177,13 +185,21 @@ fn unknown_fields_and_authentication_material_in_read_refuse() {
 
 #[test]
 fn legacy_reads_reject_internal_session_fields() {
-    for field in ["authentication_password", "session_cookie", "authentication_cas", "authentication_session", "authentication_cookie"] {
+    for field in [
+        "authentication_password",
+        "session_cookie",
+        "authentication_cas",
+        "authentication_session",
+        "authentication_cookie",
+    ] {
         let mut input = json!({"service":"library","enabled":false,"token":"synthetic-token",
             "query":{"operation":"premises","day":"2031-04-12"}});
         input[field] = json!("synthetic-injected-private-value");
         let output = invoke(&["smart"], &serde_json::to_vec(&input).unwrap());
         assert_invalid(&output);
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("synthetic-injected-private-value"));
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("synthetic-injected-private-value")
+        );
     }
     let input = json!({"service":"classrooms","enabled":false,"cookie":"synthetic=sid",
         "campus_id":3,"date":"2031-04-12","authentication_password":"synthetic-injected-private-value"});
@@ -193,7 +209,8 @@ fn legacy_reads_reject_internal_session_fields() {
 #[test]
 fn unsupported_read_service_refuses() {
     for service in ["cgyy", "running"] {
-        let read = json!({"service": service, "enabled": true, "cookie": "synthetic-caller-cookie=9f4e"});
+        let read =
+            json!({"service": service, "enabled": true, "cookie": "synthetic-caller-cookie=9f4e"});
         let mut payload = session(&read);
         payload["intent"] = json!(format!("LOGIN {} smart {}", USERNAME, service));
         let output = invoke(
@@ -222,7 +239,8 @@ fn exams_session_read_rejects_caller_credentials() {
         assert_invalid(&output);
     }
     // The intent must name exams exactly; a classrooms intent never upgrades.
-    let mut payload = session(&json!({"service": "exams", "enabled": true, "term_code": "2026-2027-1"}));
+    let mut payload =
+        session(&json!({"service": "exams", "enabled": true, "term_code": "2026-2027-1"}));
     payload["intent"] = json!(format!("LOGIN {} smart classrooms", USERNAME));
     assert_refused(&invoke(
         &["smart", "session", "--online"],
@@ -312,14 +330,23 @@ fn missing_or_mistyped_envelope_fields_refuse() {
 fn positional_arrays_cannot_replace_session_objects() {
     let mut read = classrooms_read();
     read["enabled"] = json!(false);
-    let envelope_array = json!([true,USERNAME,PASSWORD,format!("LOGIN {USERNAME} smart classrooms"),read]);
+    let envelope_array = json!([
+        true,
+        USERNAME,
+        PASSWORD,
+        format!("LOGIN {USERNAME} smart classrooms"),
+        read
+    ]);
     let mut read_array = session(&classrooms_read());
-    read_array["read"] = json!(["classrooms",false,3,"2031-04-12"]);
+    read_array["read"] = json!(["classrooms", false, 3, "2031-04-12"]);
     let mut query_array = session(&library_read());
     query_array["read"]["enabled"] = json!(false);
-    query_array["read"]["query"] = json!(["premises","2031-04-12"]);
-    for input in [envelope_array,read_array,query_array] {
-        assert_invalid(&invoke(&["smart","session","--online"], &serde_json::to_vec(&input).unwrap()));
+    query_array["read"]["query"] = json!(["premises", "2031-04-12"]);
+    for input in [envelope_array, read_array, query_array] {
+        assert_invalid(&invoke(
+            &["smart", "session", "--online"],
+            &serde_json::to_vec(&input).unwrap(),
+        ));
     }
 }
 

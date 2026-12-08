@@ -86,7 +86,7 @@ pub(crate) fn at_clock(days: i64, clock: i64) -> i64 {
 
 /// Monday is 0 and Sunday is 6.
 pub(crate) fn weekday(days: i64) -> u32 {
-    i64::from(((days + 3) % 7 + 7) % 7) as u32
+    (((days + 3) % 7 + 7) % 7) as u32
 }
 
 pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {

@@ -267,10 +267,15 @@ pub fn calculate(input: &str) -> Value {
     let qualifications_met =
         !english.is_empty() && !cross_major.is_empty() && !humanities.is_empty();
     let mut deficits = Vec::new();
-    let candidate = |course: &Course| json!({"id":course.id,"name":course.name,
-        "credits":course.credits as f64 / 100.0,"available_in_catalog":null});
+    let candidate = |course: &Course| {
+        json!({"id":course.id,"name":course.name,
+        "credits":course.credits as f64 / 100.0,"available_in_catalog":null})
+    };
     if total < REQUIRED_TOTAL {
-        let candidates: Vec<_> = unearned.iter().map(|(course, _)| candidate(course)).collect();
+        let candidates: Vec<_> = unearned
+            .iter()
+            .map(|(course, _)| candidate(course))
+            .collect();
         deficits.push(json!({"requirement":"total_credits","candidates":candidates}));
     }
     for ((category, required), earned) in REQUIREMENTS.iter().zip(totals) {

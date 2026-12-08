@@ -689,10 +689,8 @@ mod tests {
             </ul><div class="page"><a class="Next" href="/tzgg/yggg/2.htm">下页</a></div>"#;
         // The retained source's real mapping: page 3 lives at yggg/1.htm, so
         // a correct page-two pager advertises that URL for the next hop.
-        let real_page_two_html = page_two_html.replace(
-            "/tzgg/yggg/2.htm\">下页",
-            "/tzgg/yggg/1.htm\">下页",
-        );
+        let real_page_two_html =
+            page_two_html.replace("/tzgg/yggg/2.htm\">下页", "/tzgg/yggg/1.htm\">下页");
         let latest = Url::parse(YGY_NOTICES_URL).unwrap();
         let page_two = Url::parse("https://ygy.buaa.edu.cn/tzgg/yggg/2.htm").unwrap();
         let page_three = Url::parse("https://ygy.buaa.edu.cn/tzgg/yggg/1.htm").unwrap();

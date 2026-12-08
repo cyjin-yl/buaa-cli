@@ -654,7 +654,10 @@ mod tests {
                 .as_slice(),
             BODY
         );
-        assert_eq!(output["raw_html_sha256"], format!("{:x}", Sha256::digest(BODY)));
+        assert_eq!(
+            output["raw_html_sha256"],
+            format!("{:x}", Sha256::digest(BODY))
+        );
         assert_eq!(output["body_byte_length"], BODY.len() as u64);
     }
 
@@ -692,13 +695,7 @@ mod tests {
             .collect();
         assert_eq!(
             dates,
-            vec![
-                Some("2026-06-03"),
-                Some("2026-06-04"),
-                None,
-                None,
-                None,
-            ]
+            vec![Some("2026-06-03"), Some("2026-06-04"), None, None, None,]
         );
     }
 }

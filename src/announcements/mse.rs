@@ -4,8 +4,8 @@ use super::{
     MAX_PARAGRAPH, MAX_TEXT, advertised_page_url, article_body, article_category_from_url,
     article_content, article_output, bind_college_board, college_directory_attribution,
     college_html, describe_college_surface, element_text, entry_in_scope, failed_contract,
-    inert_element, invalid_article, invalid_list, is_document_href,
-    parse_chinese_publication_date, parse_iso_date, parse_notice_list, retrieval, unavailable,
+    inert_element, invalid_article, invalid_list, is_document_href, parse_chinese_publication_date,
+    parse_iso_date, parse_notice_list, retrieval, unavailable,
 };
 use crate::html::{
     MAX_SCRIPT_BYTES, MAX_SCRIPT_DEPTH, ScriptKind, script_kind, script_quoted_end, script_trivia,
@@ -876,7 +876,6 @@ pub(super) fn parse_legacy_article(document: &Html) -> Result<Value, Error> {
     }
     Ok(output)
 }
-
 
 #[cfg(test)]
 mod tests {

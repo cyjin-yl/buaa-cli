@@ -945,8 +945,7 @@ pub fn serve_track(input: &str) -> Result<Value, Error> {
     // receipt only describes a local path.
     let media_sources =
         usize::from(request.media.path.is_some()) + usize::from(request.media.url.is_some());
-    if media_sources != 1
-        || (request.media.receipt_path.is_some() && request.media.path.is_none())
+    if media_sources != 1 || (request.media.receipt_path.is_some() && request.media.path.is_none())
     {
         return Err(invalid());
     }
@@ -1324,12 +1323,9 @@ mod tests {
             {"source_order":1,"start_ms":1000,"end_ms":2000,"text":"cue","translation":""}
         ]);
         let segments = segments_value.as_array().unwrap();
-        let prepared = prepare_generated_subtitle(
-            root.0.to_str().unwrap(),
-            segments,
-            SubtitleFormat::Vtt,
-        )
-        .expect("generated vtt");
+        let prepared =
+            prepare_generated_subtitle(root.0.to_str().unwrap(), segments, SubtitleFormat::Vtt)
+                .expect("generated vtt");
         assert_eq!(prepared.format(), SubtitleFormat::Vtt);
         let expected = export_vtt(&segments_value).unwrap();
         assert_eq!(prepared.identity().byte_length, expected.len() as u64);
@@ -1464,13 +1460,11 @@ mod tests {
         assert!(required.iter().any(|value| value == "media"));
         assert!(required.iter().any(|value| value == "player"));
         assert_eq!(
-            schema["output"]["properties"]["unverified"]["properties"]["subtitle_rendering"]
-                ["const"],
+            schema["output"]["properties"]["unverified"]["properties"]["subtitle_rendering"]["const"],
             true
         );
         assert_eq!(
-            schema["output"]["properties"]["synchronization"]["properties"]["live_updates"]
-                ["const"],
+            schema["output"]["properties"]["synchronization"]["properties"]["live_updates"]["const"],
             "caller_responsibility"
         );
         assert_eq!(

@@ -115,7 +115,8 @@ fn term_list_fixture_parses_through_the_offline_command() {
 fn malformed_term_list_degrades_with_exact_evidence() {
     // Non-JSON: byte-exact evidence, no terms.
     let body = "<html><body>unexpected upstream page</body></html>";
-    let input = json!({"operation": "terms", "response": body, "content_type": "text/html; charset=utf-8"});
+    let input =
+        json!({"operation": "terms", "response": body, "content_type": "text/html; charset=utf-8"});
     let output = run_ok(&["timetable-pg", "parse"], &input);
     assert_eq!(output["result"], "fallback");
     assert_eq!(output["type"], "timetable_pg_terms");

@@ -818,10 +818,9 @@ mod tests {
         // (save happens only after the callback returns Ok), and no fallback
         // export may carry the unsafe bytes.
         let base = Url::parse(BME_NOTICES_URL).unwrap();
-        let link_response = listing_response(&LISTING_BOARD.replace(
-            "curID=14781\"",
-            "curID=14781&amp;csrf_token=synthetic\"",
-        ));
+        let link_response = listing_response(
+            &LISTING_BOARD.replace("curID=14781\"", "curID=14781&amp;csrf_token=synthetic\""),
+        );
         let html = college_html(&link_response).unwrap();
         let listing = parse_listing(&html, &base).unwrap();
         assert!(

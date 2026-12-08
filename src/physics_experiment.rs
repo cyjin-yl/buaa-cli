@@ -245,9 +245,7 @@ impl<'de> Deserialize<'de> for JsonPrivacy {
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                deserializer
-                    .deserialize_any(Probe)
-                    .map(|JsonPrivacy(sensitive)| JsonPrivacy(sensitive))
+                deserializer.deserialize_any(Probe)
             }
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut sensitive = false;
@@ -318,7 +316,10 @@ impl<'de> Deserialize<'de> for Direction {
                 match value {
                     "select" => Ok(Direction::Select),
                     "drop" => Ok(Direction::Drop),
-                    other => Err(<E as de::Error>::unknown_variant(other, &["select", "drop"])),
+                    other => Err(<E as de::Error>::unknown_variant(
+                        other,
+                        &["select", "drop"],
+                    )),
                 }
             }
         }
@@ -1478,7 +1479,7 @@ impl SourcePrivacy {
                 }
             }
             Token::NullCharacterToken => self.unreviewed = true,
-            Token::ParseError(error) => {
+            Token::ParseError(error)
                 // These character-reference errors preserve an inspectable
                 // literal or decoded token. Other tokenizer repairs, including
                 // duplicate attributes and unfinished tags, need review.
@@ -1489,10 +1490,9 @@ impl SourcePrivacy {
                         | "Invalid numeric character reference"
                         | "Invalid character reference"
                         | "Character reference does not end with semicolon"
-                ) {
+                ) => {
                     self.unreviewed = true;
                 }
-            }
             _ => {}
         }
     }
@@ -1619,12 +1619,14 @@ fn reference_privacy_hit(
                     if expected.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                         return Err(());
                     }
-                    let mut observed: Vec<(
+                    type ComparedAttribute = (
                         QualName,
                         Zeroizing<String>,
                         Zeroizing<String>,
                         Zeroizing<String>,
-                    )> = Vec::with_capacity(b_element.attrs.len());
+                    );
+                    let mut observed: Vec<ComparedAttribute> =
+                        Vec::with_capacity(b_element.attrs.len());
                     for (name, value) in b_element.attrs.iter() {
                         let local = unmark(name.local.as_ref(), marker, &mut counts)?;
                         let mut key = name.clone();
@@ -2300,12 +2302,7 @@ pub fn run(input: &str, _online: bool) -> Result<Value, Error> {
                 request.allow_only(&["preview", "target", "previous_ledger", "reconfirm"])?;
                 let saved = request.preview.ok_or_else(invalid)?;
                 let target = request.target.ok_or_else(invalid)?;
-                commit_confirmed(
-                    &saved,
-                    &target,
-                    &request.previous_ledger,
-                    request.reconfirm,
-                )
+                commit_confirmed(&saved, &target, &request.previous_ledger, request.reconfirm)
             }
             "options" | "submit" | "captcha" | "resume" | "login" | "verify_session"
             | "logout_preview" | "logout" | "withdraw" => {
@@ -3628,11 +3625,7 @@ mod tests {
         let error = run(&commit_request(&drifted, &target, &[], false), false).unwrap_err();
         assert_eq!(error.code, "digest_mismatch");
         // The typed target must be the one the saved preview bound.
-        let error = run(
-            &commit_request(&other_binding, &target, &[], false),
-            false,
-        )
-        .unwrap_err();
+        let error = run(&commit_request(&other_binding, &target, &[], false), false).unwrap_err();
         assert_eq!(error.code, "identity_mismatch");
         // The genuinely bound pair is admitted, and the digest is echoed from
         // the re-derivation rather than trusted from the saved object alone.
@@ -3702,10 +3695,16 @@ mod tests {
         assert_eq!(drop_preview["wire_shape"], "unverified");
         assert_eq!(drop_preview["executable"], false);
         assert_eq!(drop_preview["confirmation_authorizes_network"], false);
-        let select_commit =
-            run(&commit_request(&binding(&select_preview), &select, &[], false), false).unwrap();
-        let drop_commit =
-            run(&commit_request(&binding(&drop_preview), &drop, &[], false), false).unwrap();
+        let select_commit = run(
+            &commit_request(&binding(&select_preview), &select, &[], false),
+            false,
+        )
+        .unwrap();
+        let drop_commit = run(
+            &commit_request(&binding(&drop_preview), &drop, &[], false),
+            false,
+        )
+        .unwrap();
         assert_ne!(
             select_commit["idempotency_key"],
             drop_commit["idempotency_key"]

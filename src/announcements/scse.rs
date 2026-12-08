@@ -361,12 +361,11 @@ pub(super) fn document(mode: CacheMode, input: &DocumentInput) -> Result<Value, 
         mode
     };
     let client = ArchiveClient::open_scse(source_mode)?;
-    let (document_url, kind, source) =
-        client.get(&article, false, |response| {
-            let parsed = html(&response.body)?;
-            Ok(document_target(&parsed, &article, input.attachment_ordinal)
-                .map(|(url, kind)| (url, kind, retrieval(response))))
-        })??;
+    let (document_url, kind, source) = client.get(&article, false, |response| {
+        let parsed = html(&response.body)?;
+        Ok(document_target(&parsed, &article, input.attachment_ordinal)
+            .map(|(url, kind)| (url, kind, retrieval(response))))
+    })??;
     client.with_cache_mode(mode).get(&document_url, true, |response| {
         let validation = validate_declared_document(kind, response)?;
         let receipt = document_receipt(&validation, response);
@@ -617,11 +616,11 @@ mod tests {
             ("<noscript>", "</noscript>"),
             ("<svg><style>", "</style></svg>"),
         ] {
-            let inert =
-                format!("{open}<script>var vsb_pdf_image_data=[\"/__local/inert-preview.jpg\"];showVsbpdfIframe(\"{other}\",\"100%\");</script>{close}");
-            let prose = format!(
-                r#"{header}<div class="v_news_content"><p>Source prose.</p>{inert}</div>"#
+            let inert = format!(
+                "{open}<script>var vsb_pdf_image_data=[\"/__local/inert-preview.jpg\"];showVsbpdfIframe(\"{other}\",\"100%\");</script>{close}"
             );
+            let prose =
+                format!(r#"{header}<div class="v_news_content"><p>Source prose.</p>{inert}</div>"#);
             let out = normalize_article(&response(&prose)).unwrap();
             assert_eq!(out["result"], "full_text", "inert context {open}");
             assert_eq!(out["body_paragraphs"], json!(["Source prose."]));
@@ -646,7 +645,10 @@ mod tests {
                 "inert context {open}"
             );
             assert_eq!(out["embedded_document"]["preview_paths"], json!([]));
-            assert_eq!(out["embedded_document"]["original_document_verified"], false);
+            assert_eq!(
+                out["embedded_document"]["original_document_verified"],
+                false
+            );
         }
     }
 

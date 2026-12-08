@@ -46,7 +46,10 @@ pub fn type_a(samples: &[f64]) -> Result<(f64, f64, f64), String> {
     // are therefore not zeroed by premature squaring, and huge ones do not
     // overflow.
     let half_dev = |v: f64| v * 0.5 - mean * 0.5;
-    let max_hd = samples.iter().map(|v| half_dev(*v).abs()).fold(0.0, f64::max);
+    let max_hd = samples
+        .iter()
+        .map(|v| half_dev(*v).abs())
+        .fold(0.0, f64::max);
     let sample_std = if max_hd == 0.0 {
         0.0
     } else {
@@ -185,8 +188,7 @@ pub fn linear_fit(points: &[(f64, f64)]) -> Result<(f64, f64, f64, f64, f64), St
         0.0
     } else {
         let t = mx / (2.0 * sx);
-        sy_eff
-            * (4.0 * residual_norm / (nf - 2.0) * (1.0 / nf + t * t / ssx_norm)).sqrt()
+        sy_eff * (4.0 * residual_norm / (nf - 2.0) * (1.0 / nf + t * t / ssx_norm)).sqrt()
     };
     if ![slope, intercept, se_slope, se_intercept, r_squared]
         .iter()

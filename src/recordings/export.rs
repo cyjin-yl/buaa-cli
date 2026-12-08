@@ -414,7 +414,12 @@ fn acquire_classroom(
     stage: &Stage,
 ) -> Result<(Original, bool), Error> {
     let acquisition = media::download_selected(
-        selection, credentials, stream, &stage.dir, &stage.path, byte_budget,
+        selection,
+        credentials,
+        stream,
+        &stage.dir,
+        &stage.path,
+        byte_budget,
     )?;
     let bytes_receipt = &acquisition["media"]["bytes"];
     let path = bytes_receipt["stored_path"]
@@ -435,7 +440,9 @@ fn acquire_classroom(
     {
         return Err(unavailable());
     }
-    let bytes = bytes_receipt["bytes_read"].as_u64().ok_or_else(unavailable)?;
+    let bytes = bytes_receipt["bytes_read"]
+        .as_u64()
+        .ok_or_else(unavailable)?;
     let file = governor::open_child(&stage.dir, name, libc::O_RDONLY).map_err(|_| unavailable())?;
     if checked_regular(&file, MAX_MEDIA)?.len() != bytes {
         return Err(unavailable());
@@ -460,7 +467,9 @@ fn acquire_classroom(
                 media::Stream::Ppt => "classroom_declared_ppt",
             },
         },
-        acquisition["network_access"].as_bool().ok_or_else(unavailable)?,
+        acquisition["network_access"]
+            .as_bool()
+            .ok_or_else(unavailable)?,
     ))
 }
 
@@ -557,7 +566,13 @@ pub fn export(input: &str, online: bool) -> Result<Value, Error> {
         Some(file) => (copy_original(file, &stage.dir, "recording.mp4")?, false),
         None => {
             let (selection, credentials, budget) = classroom.as_ref().ok_or_else(invalid)?;
-            acquire_classroom(selection, credentials, media::Stream::Default, *budget, &stage)?
+            acquire_classroom(
+                selection,
+                credentials,
+                media::Stream::Default,
+                *budget,
+                &stage,
+            )?
         }
     };
     let mut presentation_failure = None;
@@ -605,12 +620,13 @@ pub fn export(input: &str, online: bool) -> Result<Value, Error> {
                         let have_slides = receipt["slides"]
                             .as_array()
                             .is_some_and(|rows| !rows.is_empty());
-                        let projection = match (receipt["manifest"].as_str(), acquisition.manifest_sha256) {
-                            (Some(manifest), Some(digest)) if have_slides => {
-                                json!({"native_slides":manifest,"index_sha256":digest})
-                            }
-                            _ => Value::Null,
-                        };
+                        let projection =
+                            match (receipt["manifest"].as_str(), acquisition.manifest_sha256) {
+                                (Some(manifest), Some(digest)) if have_slides => {
+                                    json!({"native_slides":manifest,"index_sha256":digest})
+                                }
+                                _ => Value::Null,
+                            };
                         (projection, None)
                     }
                     Err(error) => {

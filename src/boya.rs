@@ -989,8 +989,8 @@ impl CourseTraversal {
                 withheld = true;
             }
         };
-        let mut declared =
-            [size, total_elements, total_pages].map(|number| number.map_or(Value::Null, Value::from));
+        let mut declared = [size, total_elements, total_pages]
+            .map(|number| number.map_or(Value::Null, Value::from));
         for value in &mut declared {
             screen_number(value);
         }
@@ -1006,7 +1006,9 @@ impl CourseTraversal {
                 .as_ref()
                 .is_some_and(|value| value_carries_secret(value, contains_secret))
             {
-                failure = Some(json!({"result":"fallback","fallback_reason":"sensitive_response_withheld"}));
+                failure = Some(
+                    json!({"result":"fallback","fallback_reason":"sensitive_response_withheld"}),
+                );
             }
             if complete {
                 result = "partial";
@@ -1502,7 +1504,8 @@ impl BoyaClient {
         prepare_followup: impl Fn(
             &str,
             &ReadRequest,
-        ) -> Result<(reqwest::blocking::Request, Zeroizing<[u8; 16]>), Error>,
+        )
+            -> Result<(reqwest::blocking::Request, Zeroizing<[u8; 16]>), Error>,
     ) -> Result<Value, Error> {
         let (request, key) = first_request;
         let first = match Self::exchange(client, &mut lease, request, key, &mut secrets, req) {
@@ -1619,7 +1622,13 @@ impl BoyaClient {
             match next_value {
                 Ok(next_value) => value = next_value,
                 Err(error) if error.code == ISSUED_COOKIE_REFUSAL_CODE => {
-                    settle(lease, status, retry_after.as_deref(), challenge, body_failed)?;
+                    settle(
+                        lease,
+                        status,
+                        retry_after.as_deref(),
+                        challenge,
+                        body_failed,
+                    )?;
                     return Err(error);
                 }
                 Err(error) => {
@@ -1865,7 +1874,9 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                     query: None,
                     reconcile_course_id: None,
                 }) => preview_write(&intent),
-                _ => json!({"result":"blocked","reason":"mutation_intent_required","committable":false,"confirmation_available":false,"write_performed":false}),
+                _ => {
+                    json!({"result":"blocked","reason":"mutation_intent_required","committable":false,"confirmation_available":false,"write_performed":false})
+                }
             });
         }
         if !online {
@@ -1912,7 +1923,10 @@ fn request_for(operation: RunOperation, payload: RunPayload) -> Result<ReadReque
         }
         _ if payload.intent.is_some()
             || ((payload.reconcile_course_id.is_some() || payload.query.is_some())
-                && !matches!(operation, RunOperation::SemesterCourses | RunOperation::Chosen)) =>
+                && !matches!(
+                    operation,
+                    RunOperation::SemesterCourses | RunOperation::Chosen
+                )) =>
         {
             return Err(err("invalid_input", "unexpected fields for read operation"));
         }
@@ -2212,8 +2226,11 @@ fn preview_course_id_pattern() -> String {
 pub fn schema() -> Value {
     let mut s = json!({"module":"boya","state":"partial-offline","state_detail":"the offline session/read path and the bounded pagination traversal are implemented and offline-tested; one authenticated live session reached the read path and its response was withheld when it issued a session cookie; no admitted decoded live course list, complete live pagination or owner-present mutation has been observed","input":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["profile","semester_courses","selectable","chosen","config","statistics","preview_write"]},"payload":{}}},"payload_policy":"arbitrary JSON admitted; missing/invalid operation-specific fields produce structured blocked","output":{"type":"object","required":["result"],"properties":{"result":{"enum":["success","partial","upstream_error","fallback","blocked"]},"list_contract":{"enum":["page","whole_list"],"description":"List operations only. page is queryStudentSemesterCourseByPage; whole_list is queryChosenCourse, whose source contract declares no pagination."},"complete":{"type":"boolean","description":"List operations only. True only when every element the source declared for the requested window was collected in this invocation; false when the traversal stopped early, and then incomplete_reason says why."},"incomplete_reason":{"type":["string","null"],"description":"Why the traversal stopped before the declared set was collected: page_bound_reached (the caller's maxPages), empty_page, declared_pages_exhausted, pagination_page_mismatch, pagination_changed, pagination_inconsistent, invalid_pagination_contract, duplicate_course_id, entry_id_unconfirmed, list_contract_unrecognized, source_page_not_success, governor_cooldown or a local preflight code. Null when complete."},"entries":{"type":["array","null"],"description":"Admitted list records in source order, deduplicated by source id; null when the declared list contract itself was not recognized."},"entry_count":{"type":["integer","null"]},"pagination":{"type":["object","null"],"description":"semester_courses only: the caller's start page, page size and max_pages bound, each admitted page's declared number/count/size/totals, the source-declared page size, total elements and total pages, and pages_fetched. Null for chosen because that source declares no pagination."},"page_failure":{"description":"The first admitted page whose own result was not success, verbatim, so degraded evidence or an upstream error is not lost."},"fallback_reason":{"type":"string"},"raw_evidence":{"type":"object"}}},"writes":"blocked: missing authoritative endpoint and payload","login":"boya session performs one explicit in-memory CAS login for a caller token then one read operation; a semester_courses read traverses at most the caller-declared maxPages declared pages; the issued token is consumed once and never persisted or refreshed"});
     s["pagination"] = json!({"applies_to":["semester_courses"],"request":{"maxPages":{"type":"integer","minimum":1,"maximum":MAX_TRAVERSAL_PAGES,"default":1,"description":"Caller-declared bound on how many pages one invocation may request. It is never sent upstream and is never a claim about the source's page count."}},"bound":"A traversal requests at most maxPages pages under one lease and never a page beyond the source-declared totalPages. No page count or page base is inferred: the mapping between the requested page number and the source's declared number is learned from the first admitted page and then required, and every page must repeat the same declared totals and page size.","stops":"Done at the last declared page (declared number + 1 >= totalPages), when the declared totalElements have been collected, or on an empty page. Early stops keep the admitted records and report complete=false with the reason.","refusals":["a page does not answer the requested position under the mapping declared by the first page","totalElements/totalPages/size changed between pages","an intermediate page is not a full page of the declared size","the collected items exceed the declared totalElements","duplicate source id","entry without a numeric source id","a page whose own result is not success","governor cooldown before the next page"],"complete":"complete=true means every declared element of the list was collected in this traversal; it does not claim elements before the requested start page.","whole_list":{"applies_to":["chosen"],"description":"queryChosenCourse returns the complete courseList for the requested date window and declares no pagination metadata; exactly one request is made and complete reflects only that declared list contract. No page count is inferred."}});
-    s["state_detail"] = json!("An authorized chosen whole-list read and a seven-page bounded pagination traversal have been observed. The blocked preview and reconciliation classifier are offline contracts. Owner-present mutations and their postconditions remain unverified.");
-    s["payload_policy"] = json!("Invalid operation-specific input produces a structured blocked result.");
+    s["state_detail"] = json!(
+        "An authorized chosen whole-list read and a seven-page bounded pagination traversal have been observed. The blocked preview and reconciliation classifier are offline contracts. Owner-present mutations and their postconditions remain unverified."
+    );
+    s["payload_policy"] =
+        json!("Invalid operation-specific input produces a structured blocked result.");
     let course_id = json!({"type":"integer","minimum":0,"maximum":u64::MAX});
     let window = json!({"type":"object","additionalProperties":false,
         "description":"Calendar dates in YYYY-MM-DD format. startDate must be on or before endDate.",
@@ -2229,9 +2246,7 @@ pub fn schema() -> Value {
             "maxPages":s["pagination"]["request"]["maxPages"]
         }
     });
-    let object = |required: &[&str], properties: Value| {
-        json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
-    };
+    let object = |required: &[&str], properties: Value| json!({"type":"object","additionalProperties":false,"required":required,"properties":properties});
     let direct_payload = |required: &[&str], properties: Value| {
         let mut payload = object(required, properties);
         payload["not"] = json!({
@@ -2243,7 +2258,10 @@ pub fn schema() -> Value {
     let mut direct = Vec::new();
     let mut session = Vec::new();
     for (operation, query) in [
-        (json!({"enum":["profile","selectable","config","statistics"]}), None),
+        (
+            json!({"enum":["profile","selectable","config","statistics"]}),
+            None,
+        ),
         (json!({"const":"semester_courses"}), Some(page)),
         (json!({"const":"chosen"}), Some(window.clone())),
     ] {
@@ -2271,18 +2289,24 @@ pub fn schema() -> Value {
         ));
         session.push(object(&read_required, read_properties));
     }
-    let intent = object(&["operation", "course_id", "owner_present"], json!({
-        "operation":{"enum":["select","cancel","check_in"]},
-        "course_id":{"type":"string","pattern":preview_course_id_pattern(),"description":"Canonical unsigned 64-bit decimal course ID"},
-        "owner_present":{"type":"boolean"}
-    }));
+    let intent = object(
+        &["operation", "course_id", "owner_present"],
+        json!({
+            "operation":{"enum":["select","cancel","check_in"]},
+            "course_id":{"type":"string","pattern":preview_course_id_pattern(),"description":"Canonical unsigned 64-bit decimal course ID"},
+            "owner_present":{"type":"boolean"}
+        }),
+    );
     direct.push(object(&["operation", "payload"], json!({
         "operation":{"const":"preview_write"},"payload":object(&["intent"], json!({"intent":intent}))
     })));
     s["input"] = json!({"oneOf":direct});
-    s["writes"] = json!("preview_write accepts only payload.intent. An admitted intent produces a non-committable blocked preview with unknown_operation_data. There is no commit command.");
+    s["writes"] = json!(
+        "preview_write accepts only payload.intent. An admitted intent produces a non-committable blocked preview with unknown_operation_data. There is no commit command."
+    );
     s["output"]["properties"]["committable"] = json!({"const":false});
-    s["output"]["properties"]["unknown_operation_data"] = json!({"type":"array","items":{"type":"string"}});
+    s["output"]["properties"]["unknown_operation_data"] =
+        json!({"type":"array","items":{"type":"string"}});
     s["output"]["properties"]["reconciliation"] = json!({
         "type":"object","additionalProperties":false,"required":["course_id","enrollment"],
         "description":"Optional annotation for chosen or semester_courses with reconcile_course_id. A valid chosen window is recorded as startDate and endDate. Membership requires that window and a complete chosen list.",
@@ -3168,7 +3192,8 @@ mod tests {
         .unwrap();
         let value = exchange.value.unwrap();
         assert_eq!(
-            value["raw_evidence"]["data"], Value::Null,
+            value["raw_evidence"]["data"],
+            Value::Null,
             "recoverable ciphertext whose plaintext cannot be screened must not be published"
         );
         assert!(secrets.issued.carries(b"abc/123"));
@@ -3216,10 +3241,7 @@ mod tests {
         let server = Server::new(move |socket, index| {
             let (extra, body) = match index {
                 0 => ("", page0.as_str()),
-                _ => (
-                    "Set-Cookie: sid=abc/123; Path=/\r\n",
-                    page1.as_str(),
-                ),
+                _ => ("Set-Cookie: sid=abc/123; Path=/\r\n", page1.as_str()),
             };
             socket
                 .write_all(
@@ -3284,9 +3306,7 @@ mod tests {
                 page_size: 1,
                 max_pages: 2,
             });
-            let mut request = BoyaClient::prepare(&client, token, &request)
-                .unwrap()
-                .0;
+            let mut request = BoyaClient::prepare(&client, token, &request).unwrap().0;
             route(&mut request);
             let exchange = BoyaClient::exchange(
                 &client,
@@ -3446,9 +3466,7 @@ mod tests {
                 page_size: 1,
                 max_pages: 2,
             });
-            let mut request = BoyaClient::prepare(&client, token, &request)
-                .unwrap()
-                .0;
+            let mut request = BoyaClient::prepare(&client, token, &request).unwrap().0;
             route(&mut request);
             let exchange = BoyaClient::exchange(
                 &client,
@@ -3529,8 +3547,7 @@ mod tests {
             raw.insert(reqwest::header::SET_COOKIE, header.parse().unwrap());
             let error = IssuedCookies::default()
                 .absorb(&raw)
-                .err()
-                .expect("an unparseable cookie must refuse");
+                .expect_err("an unparseable cookie must refuse");
             assert_eq!(error.code, "invalid_headers", "{header}");
         }
         let mut raw = reqwest::header::HeaderMap::new();
@@ -3540,8 +3557,7 @@ mod tests {
         );
         let error = IssuedCookies::default()
             .absorb(&raw)
-            .err()
-            .expect("non-UTF-8 cookie material must refuse");
+            .expect_err("non-UTF-8 cookie material must refuse");
         assert_eq!(error.code, "invalid_headers");
         // The credential history is bounded across the invocation: more
         // than the admitted values or bytes refuses rather than evicting an
@@ -3564,8 +3580,7 @@ mod tests {
         );
         let error = issued
             .absorb(&raw)
-            .err()
-            .expect("the invocation-wide value bound must refuse");
+            .expect_err("the invocation-wide value bound must refuse");
         assert_eq!(error.code, "invalid_headers");
         assert!(
             issued.carries(b"private-issued-value-0"),
@@ -3600,10 +3615,7 @@ mod tests {
             reqwest::header::SET_COOKIE,
             "sid=new-value".parse().unwrap(),
         );
-        let error = issued
-            .absorb(&raw)
-            .err()
-            .expect("the byte bound must refuse");
+        let error = issued.absorb(&raw).expect_err("the byte bound must refuse");
         assert_eq!(error.code, "invalid_headers");
         assert!(
             issued.carries(format!("marker {:04096}", 1).as_bytes()),
@@ -3640,7 +3652,8 @@ mod tests {
         let key = [0u8; 16];
         let plain = br#"{"status":"0","data":{"content":[{"id":42}],"totalElements":2,"totalPages":2,"size":1,"number":0}}"#;
         let first_body = STANDARD.encode(aes(plain, &key, true).unwrap().as_slice());
-        let server = Server::new(move |socket, index| match index {
+        let server = Server::new(move |socket, index| {
+            match index {
             0 => write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3650,6 +3663,7 @@ mod tests {
             .unwrap(),
             1 => socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nSet-Cookie: malformed\r\n\r\n").unwrap(),
             _ => panic!("unexpected third request"),
+        }
         });
         let client = reqwest::blocking::Client::builder()
             .retry(reqwest::retry::never())
@@ -3660,9 +3674,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "boya-unreviewable-followup-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
         let governor = Governor::isolated_for_test(&path).unwrap();
         let lease = net::acquire(&governor).unwrap();
         let request = ReadRequest::Courses(PageRequest {
@@ -3675,7 +3695,10 @@ mod tests {
             let (mut request, _) = BoyaClient::prepare(&client, token, request)?;
             request.url_mut().set_scheme("http").unwrap();
             request.url_mut().set_host(Some("127.0.0.1")).unwrap();
-            request.url_mut().set_port(Some(server.address.port())).unwrap();
+            request
+                .url_mut()
+                .set_port(Some(server.address.port()))
+                .unwrap();
             Ok((request, Zeroizing::new(key)))
         };
         let output = BoyaClient::execute_with_followup(
@@ -3838,11 +3861,21 @@ mod tests {
             assert_eq!(preview["committable"], false);
             assert_eq!(preview["confirmation_available"], false);
             assert_eq!(preview["write_performed"], false);
-            assert_eq!(preview["unknown_operation_data"], json!([
-                "endpoint", "method", "payload_contract", "idempotency_contract", "postcondition_contract"
-            ]));
+            assert_eq!(
+                preview["unknown_operation_data"],
+                json!([
+                    "endpoint",
+                    "method",
+                    "payload_contract",
+                    "idempotency_contract",
+                    "postcondition_contract"
+                ])
+            );
             let replay = json!({"operation":"commit_write","payload":preview});
-            assert_eq!(run(&replay.to_string(), true).unwrap()["reason"], "invalid_input");
+            assert_eq!(
+                run(&replay.to_string(), true).unwrap()["reason"],
+                "invalid_input"
+            );
         }
 
         let absent_owner = r#"{"operation":"preview_write","payload":{"intent":{"operation":"select","course_id":"42","owner_present":false}}}"#;
@@ -4161,9 +4194,12 @@ mod tests {
         assert_eq!(output["pagination"]["declared_total_elements"], Value::Null);
         assert_eq!(output["pagination"]["declared_page_size"], 2);
         assert_eq!(output["pagination"]["declared_total_pages"], 2);
-        assert_eq!(output["pagination"]["pages"], json!([
-            {"number":0,"count":2,"size":2,"total_elements":null,"total_pages":2}
-        ]));
+        assert_eq!(
+            output["pagination"]["pages"],
+            json!([
+                {"number":0,"count":2,"size":2,"total_elements":null,"total_pages":2}
+            ])
+        );
     }
 
     #[test]
@@ -4217,31 +4253,51 @@ mod tests {
 
     #[test]
     fn reconciliation_preserves_page_facts_without_inferring_enrollment() {
-        let request = PageRequest { page_number: 0, page_size: 2, max_pages: 1 };
+        let request = PageRequest {
+            page_number: 0,
+            page_size: 2,
+            max_pages: 1,
+        };
         let read_request = ReadRequest::Courses(request.clone());
         let secrets = ScreenedSecrets {
-            token: "", session: None, password: None, issued: IssuedCookies::default(),
+            token: "",
+            session: None,
+            password: None,
+            issued: IssuedCookies::default(),
         };
         for (total_elements, total_pages, complete) in [(2, 1, true), (4, 2, false)] {
-            let read = traverse(&request, &[course_page(0, total_elements, total_pages, 2, [42, 43])]);
+            let read = traverse(
+                &request,
+                &[course_page(0, total_elements, total_pages, 2, [42, 43])],
+            );
             assert_eq!(read["complete"], complete);
             let mut output = reconcile(read.clone(), Some(42), &read_request, &secrets);
-            assert_eq!(output["reconciliation"], json!({"course_id":42,"enrollment":"unknown"}));
+            assert_eq!(
+                output["reconciliation"],
+                json!({"course_id":42,"enrollment":"unknown"})
+            );
             output.as_object_mut().unwrap().remove("reconciliation");
             assert_eq!(output, read);
-            assert_eq!(output["pagination"]["pages"][0], json!({
-                "number":0,"count":2,"size":2,"total_elements":total_elements,"total_pages":total_pages
-            }));
+            assert_eq!(
+                output["pagination"]["pages"][0],
+                json!({
+                    "number":0,"count":2,"size":2,"total_elements":total_elements,"total_pages":total_pages
+                })
+            );
         }
     }
 
     #[test]
     fn reconciliation_requires_complete_chosen_identity_evidence() {
         let request = ReadRequest::Chosen(DateRequest {
-            start_date: "2026-09-01".into(), end_date: "2026-12-31".into(),
+            start_date: "2026-09-01".into(),
+            end_date: "2026-12-31".into(),
         });
         let secrets = ScreenedSecrets {
-            token: "", session: None, password: None, issued: IssuedCookies::default(),
+            token: "",
+            session: None,
+            password: None,
+            issued: IssuedCookies::default(),
         };
         for (rows, expected) in [
             (json!([{"id":42}]), "enrolled"),
@@ -4265,7 +4321,10 @@ mod tests {
     fn reconciliation_negative_requires_and_reports_the_requested_window() {
         let read = whole_list(json!({"result":"success","data":{"courseList":[]}}));
         let secrets = ScreenedSecrets {
-            token: "", session: None, password: None, issued: IssuedCookies::default(),
+            token: "",
+            session: None,
+            password: None,
+            issued: IssuedCookies::default(),
         };
         for (start, end, valid) in [
             ("2026-09-01", "2026-09-30", true),
@@ -4276,7 +4335,10 @@ mod tests {
             ("2026-9-01", "2026-09-30", false),
             ("not a date", "2026-10-31", false),
         ] {
-            let request = ReadRequest::Chosen(DateRequest { start_date: start.into(), end_date: end.into() });
+            let request = ReadRequest::Chosen(DateRequest {
+                start_date: start.into(),
+                end_date: end.into(),
+            });
             let output = reconcile(read.clone(), Some(42), &request, &secrets);
             let expected = if valid {
                 json!({"course_id":42,"enrollment":"not_enrolled","window":{"startDate":start,"endDate":end}})
@@ -4290,14 +4352,21 @@ mod tests {
     #[test]
     fn reconciliation_withholds_token_password_and_issued_cookie_ids() {
         let request = ReadRequest::Chosen(DateRequest {
-            start_date: "2026-09-01".into(), end_date: "2026-12-31".into(),
+            start_date: "2026-09-01".into(),
+            end_date: "2026-12-31".into(),
         });
         let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::SET_COOKIE, "sid=430003; Path=/".parse().unwrap());
+        headers.insert(
+            reqwest::header::SET_COOKIE,
+            "sid=430003; Path=/".parse().unwrap(),
+        );
         let mut issued = IssuedCookies::default();
         issued.absorb(&headers).unwrap();
         let secrets = ScreenedSecrets {
-            token: "410001", session: None, password: Some("420002"), issued,
+            token: "410001",
+            session: None,
+            password: Some("420002"),
+            issued,
         };
         for read in [
             whole_list(json!({"result":"success","data":{"courseList":[]}})),
@@ -4330,14 +4399,22 @@ mod tests {
             headers.insert(reqwest::header::SET_COOKIE, cookie.parse().unwrap());
             let mut issued = IssuedCookies::default();
             issued.absorb(&headers).unwrap();
-            let secrets = ScreenedSecrets { token: "", session: None, password: None, issued };
+            let secrets = ScreenedSecrets {
+                token: "",
+                session: None,
+                password: None,
+                issued,
+            };
             let output = reconcile(read.clone(), Some(42), &request, &secrets);
             assert_eq!(output["result"], expected_result);
             if expected_result == "success" {
-                assert_eq!(output["reconciliation"], json!({
-                    "course_id":42,"enrollment":"not_enrolled",
-                    "window":{"startDate":"2026-09-01","endDate":"2026-12-31"}
-                }));
+                assert_eq!(
+                    output["reconciliation"],
+                    json!({
+                        "course_id":42,"enrollment":"not_enrolled",
+                        "window":{"startDate":"2026-09-01","endDate":"2026-12-31"}
+                    })
+                );
             } else {
                 assert_eq!(output["fallback_reason"], "sensitive_response_withheld");
                 assert!(output.get("reconciliation").is_none());
@@ -4437,7 +4514,7 @@ mod tests {
         assert_eq!(empty["complete"], true);
         assert_eq!(empty["entry_count"], 0);
         let degraded = json!({"result":"fallback","fallback_reason":"invalid_pagination_contract","raw_evidence":{"sha256":"synthetic"}});
-        let output = traverse(&request, &[degraded.clone()]);
+        let output = traverse(&request, std::slice::from_ref(&degraded));
         assert_eq!(output["result"], "fallback");
         assert_eq!(output["complete"], false);
         assert_eq!(output["incomplete_reason"], "source_page_not_success");
@@ -4487,7 +4564,7 @@ mod tests {
             course_page(0, 0, 3, 2, []),
             course_page(3, 2, 1, 2, [1, 2]),
         ] {
-            let output = traverse(&request, &[page.clone()]);
+            let output = traverse(&request, std::slice::from_ref(&page));
             assert_eq!(output["complete"], false);
             assert_eq!(output["incomplete_reason"], "pagination_inconsistent");
             assert_eq!(output["page_failure"], page);
@@ -4564,14 +4641,20 @@ mod tests {
             let request = json!({"operation":"profile","payload":{
                 "auth_token":token,"final_token_url":url
             }});
-            assert_eq!(run(&request.to_string(), true).unwrap(), json!({
-                "result":"blocked","reason":"invalid_input"
-            }));
+            assert_eq!(
+                run(&request.to_string(), true).unwrap(),
+                json!({
+                    "result":"blocked","reason":"invalid_input"
+                })
+            );
             let request = json!({
                 "authorized":true,"username":"user","password":"fixture","intent":"LOGIN user boya",
                 "read":{"operation":"profile","auth_token":token,"final_token_url":url}
             });
-            assert_eq!(session(&request.to_string(), false).unwrap_err().code, "invalid_input");
+            assert_eq!(
+                session(&request.to_string(), false).unwrap_err().code,
+                "invalid_input"
+            );
         }
     }
 
@@ -4579,12 +4662,17 @@ mod tests {
     fn explicit_null_query_is_refused_instead_of_treated_as_absent() {
         let direct = r#"{"operation":"profile","payload":{"query":null}}"#;
         assert_eq!(run(direct, false).unwrap()["reason"], "invalid_input");
-        let session_input = |read: Value| json!({
+        let session_input = |read: Value| {
+            json!({
             "authorized":true,"username":"user","password":"fixture","intent":"LOGIN user boya","read":read
-        }).to_string();
+        }).to_string()
+        };
         let omitted = session_input(json!({"operation":"profile"}));
         let present = session_input(json!({"operation":"profile","query":null}));
-        assert_eq!(session(&omitted, false).unwrap_err().code, "online_required");
+        assert_eq!(
+            session(&omitted, false).unwrap_err().code,
+            "online_required"
+        );
         assert_eq!(session(&present, false).unwrap_err().code, "invalid_input");
     }
 
@@ -4597,22 +4685,31 @@ mod tests {
             json!({"startDate":"2026-09-30","endDate":"2026-09-01"}),
         ] {
             let payload = serde_json::from_value(json!({"query":query})).unwrap();
-            assert_eq!(request_for(RunOperation::Chosen, payload).unwrap_err().code, "invalid_input");
+            assert_eq!(
+                request_for(RunOperation::Chosen, payload).unwrap_err().code,
+                "invalid_input"
+            );
         }
         let valid = serde_json::from_value(json!({"query":{
             "startDate":"2028-02-29","endDate":"2028-02-29"
-        }})).unwrap();
+        }}))
+        .unwrap();
         assert!(matches!(
             request_for(RunOperation::Chosen, valid).unwrap(),
             ReadRequest::Chosen(_)
         ));
         for (page_size, max_pages, valid) in [
-            (0, 1, false), (201, 1, false), (20, 0, false),
-            (20, MAX_TRAVERSAL_PAGES + 1, false), (1, 1, true), (200, MAX_TRAVERSAL_PAGES, true),
+            (0, 1, false),
+            (201, 1, false),
+            (20, 0, false),
+            (20, MAX_TRAVERSAL_PAGES + 1, false),
+            (1, 1, true),
+            (200, MAX_TRAVERSAL_PAGES, true),
         ] {
             let payload = serde_json::from_value(json!({"query":{
                 "pageNumber":0,"pageSize":page_size,"maxPages":max_pages
-            }})).unwrap();
+            }}))
+            .unwrap();
             let result = request_for(RunOperation::SemesterCourses, payload);
             if valid {
                 assert!(matches!(result.unwrap(), ReadRequest::Courses(_)));
@@ -4630,7 +4727,9 @@ mod tests {
             r#"{"operation":"profile","reconcile_course_id":42}"#,
             r#"{"operation":"profile","reconcile_course_id":42,"reconcile_course_id":43}"#,
         ] {
-            let input = format!(r#"{{"authorized":true,"username":"user","password":"synthetic","intent":"LOGIN user boya","read":{read}}}"#);
+            let input = format!(
+                r#"{{"authorized":true,"username":"user","password":"synthetic","intent":"LOGIN user boya","read":{read}}}"#
+            );
             let Err(error) = session(&input, false) else {
                 panic!("malformed session read was accepted");
             };
@@ -4645,21 +4744,38 @@ mod tests {
         let schema = schema();
         let direct = schema["input"]["oneOf"].as_array().unwrap();
         let session_shapes = schema["session"]["input"]["properties"]["read"]["oneOf"]
-            .as_array().unwrap();
+            .as_array()
+            .unwrap();
         assert_eq!(direct.len(), 4);
         assert_eq!(session_shapes.len(), 3);
         let profile = &direct[0]["properties"]["payload"]["anyOf"][0];
         assert_eq!(profile["additionalProperties"], false);
         assert!(profile["properties"].get("reconcile_course_id").is_none());
         assert_eq!(session_shapes[0]["additionalProperties"], false);
-        assert!(session_shapes[0]["properties"].get("reconcile_course_id").is_none());
+        assert!(
+            session_shapes[0]["properties"]
+                .get("reconcile_course_id")
+                .is_none()
+        );
         let profile_with_query = r#"{"authorized":true,"username":"user","password":"synthetic","intent":"LOGIN user boya","read":{"operation":"profile","query":{"pageNumber":1,"pageSize":10}}}"#;
-        assert_eq!(session(profile_with_query, false).unwrap_err().code, "invalid_input");
+        assert_eq!(
+            session(profile_with_query, false).unwrap_err().code,
+            "invalid_input"
+        );
         for (index, operation) in [(1, "semester_courses"), (2, "chosen")] {
             assert_eq!(direct[index]["properties"]["operation"]["const"], operation);
-            assert_eq!(session_shapes[index]["properties"]["operation"]["const"], operation);
-            assert_eq!(direct[index]["properties"]["payload"]["properties"]["reconcile_course_id"]["maximum"], u64::MAX);
-            assert_eq!(session_shapes[index]["properties"]["reconcile_course_id"]["maximum"], u64::MAX);
+            assert_eq!(
+                session_shapes[index]["properties"]["operation"]["const"],
+                operation
+            );
+            assert_eq!(
+                direct[index]["properties"]["payload"]["properties"]["reconcile_course_id"]["maximum"],
+                u64::MAX
+            );
+            assert_eq!(
+                session_shapes[index]["properties"]["reconcile_course_id"]["maximum"],
+                u64::MAX
+            );
         }
         let preview = &direct[3]["properties"]["payload"];
         assert_eq!(preview["additionalProperties"], false);
@@ -4667,8 +4783,12 @@ mod tests {
         assert_eq!(properties.len(), 1);
         let intent = &properties["intent"]["properties"];
         assert_eq!(intent["owner_present"], json!({"type":"boolean"}));
-        assert!(intent["course_id"]["pattern"]
-            .as_str().unwrap().contains(u64::MAX.to_string().as_str()));
+        assert!(
+            intent["course_id"]["pattern"]
+                .as_str()
+                .unwrap()
+                .contains(u64::MAX.to_string().as_str())
+        );
         for (id, reason) in [
             ("18446744073709551615", "operation_contract_unverified"),
             ("18446744073709551616", "invalid_course_id"),

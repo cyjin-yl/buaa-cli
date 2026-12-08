@@ -6,9 +6,9 @@
 //! command is offline and deterministic: it opens no socket, reads no
 //! operator state, and never reaches a service.
 
+use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -29,7 +29,10 @@ const DOCS: [(&str, &str); 34] = [
     ),
     ("docs/FENGRUBEI.md", include_str!("../docs/FENGRUBEI.md")),
     ("docs/GATEWAY.md", include_str!("../docs/GATEWAY.md")),
-    ("docs/ORGANIZATIONS.md", include_str!("../docs/ORGANIZATIONS.md")),
+    (
+        "docs/ORGANIZATIONS.md",
+        include_str!("../docs/ORGANIZATIONS.md"),
+    ),
     ("docs/RECORDINGS.md", include_str!("../docs/RECORDINGS.md")),
     ("docs/REFERENCES.md", include_str!("../docs/REFERENCES.md")),
     ("docs/SPOC.md", include_str!("../docs/SPOC.md")),
@@ -221,123 +224,123 @@ static INDEX: LazyLock<Vec<Entry>> = LazyLock::new(build_index);
 
 fn build_index() -> Vec<Entry> {
     let mut entries = Vec::new();
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(ACCEPTANCE) {
-        if let Some(Value::Array(capabilities)) = map.get("capabilities") {
-            for capability in capabilities {
-                let Some(id) = capability.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let title = capability
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let status = capability
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let mut fields = Vec::new();
-                let mut body = String::new();
-                if let Some(status) = status.as_deref() {
-                    fields.push(("status".to_owned(), status.to_owned()));
-                    body.push_str(status);
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(ACCEPTANCE)
+        && let Some(Value::Array(capabilities)) = map.get("capabilities")
+    {
+        for capability in capabilities {
+            let Some(id) = capability.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let title = capability
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let status = capability
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let mut fields = Vec::new();
+            let mut body = String::new();
+            if let Some(status) = status.as_deref() {
+                fields.push(("status".to_owned(), status.to_owned()));
+                body.push_str(status);
+                body.push('\n');
+            }
+            if let Some(Value::Array(sources)) = capability.get("sources") {
+                for source in sources {
+                    if let Some(source) = source.as_str() {
+                        fields.push(("source".to_owned(), source.to_owned()));
+                        body.push_str(source);
+                        body.push('\n');
+                    }
+                }
+            }
+            if let Some(Value::Object(evidence)) = capability.get("evidence") {
+                for (key, value) in evidence {
+                    let text = value_text(value);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    fields.push((key.clone(), text.clone()));
+                    body.push_str(&text);
                     body.push('\n');
                 }
-                if let Some(Value::Array(sources)) = capability.get("sources") {
-                    for source in sources {
-                        if let Some(source) = source.as_str() {
-                            fields.push(("source".to_owned(), source.to_owned()));
-                            body.push_str(source);
-                            body.push('\n');
-                        }
-                    }
-                }
-                if let Some(Value::Object(evidence)) = capability.get("evidence") {
-                    for (key, value) in evidence {
-                        let text = value_text(value);
-                        if text.is_empty() {
-                            continue;
-                        }
-                        fields.push((key.clone(), text.clone()));
-                        body.push_str(&text);
-                        body.push('\n');
-                    }
-                }
-                // Every remaining top-level field of the capability is indexed
-                // as it is written: the blocker, the acceptance criterion, the
-                // remaining work, the linked issue, and any dated observation.
-                if let Value::Object(fields_map) = capability {
-                    for (key, value) in fields_map {
-                        match key.as_str() {
-                            "id" | "title" | "status" | "sources" | "evidence" => continue,
-                            _ => {}
-                        }
-                        let text = value_text(value);
-                        if text.is_empty() {
-                            continue;
-                        }
-                        fields.push((key.clone(), text.clone()));
-                        body.push_str(&text);
-                        body.push('\n');
-                    }
-                }
-                let summary = capability
-                    .get("acceptance")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                entries.push(Entry {
-                    kind: "capability",
-                    id: id.to_owned(),
-                    title,
-                    summary,
-                    body,
-                    source: format!("acceptance.json#{id}"),
-                    fields,
-                    status,
-                });
             }
+            // Every remaining top-level field of the capability is indexed
+            // as it is written: the blocker, the acceptance criterion, the
+            // remaining work, the linked issue, and any dated observation.
+            if let Value::Object(fields_map) = capability {
+                for (key, value) in fields_map {
+                    match key.as_str() {
+                        "id" | "title" | "status" | "sources" | "evidence" => continue,
+                        _ => {}
+                    }
+                    let text = value_text(value);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    fields.push((key.clone(), text.clone()));
+                    body.push_str(&text);
+                    body.push('\n');
+                }
+            }
+            let summary = capability
+                .get("acceptance")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            entries.push(Entry {
+                kind: "capability",
+                id: id.to_owned(),
+                title,
+                summary,
+                body,
+                source: format!("acceptance.json#{id}"),
+                fields,
+                status,
+            });
         }
     }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(CREDITS) {
-        if let Some(Value::Array(courses)) = map.get("courses") {
-            for course in courses {
-                let Some(name) = course.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let mut fields = Vec::new();
-                let mut body = String::from(name);
-                for key in ["credit", "grade", "term"] {
-                    if let Some(value) = course.get(key) {
-                        let text = value
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| value.to_string());
-                        fields.push((key.to_owned(), text.clone()));
-                        body.push('\n');
-                        body.push_str(&text);
-                    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(CREDITS)
+        && let Some(Value::Array(courses)) = map.get("courses")
+    {
+        for course in courses {
+            let Some(name) = course.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut fields = Vec::new();
+            let mut body = String::from(name);
+            for key in ["credit", "grade", "term"] {
+                if let Some(value) = course.get(key) {
+                    let text = value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string());
+                    fields.push((key.to_owned(), text.clone()));
+                    body.push('\n');
+                    body.push_str(&text);
                 }
-                if let Some(Value::Array(majors)) = course.get("majors") {
-                    for major in majors {
-                        if let Some(major) = major.as_str() {
-                            fields.push(("major".to_owned(), major.to_owned()));
-                            body.push('\n');
-                            body.push_str(major);
-                        }
-                    }
-                }
-                entries.push(Entry {
-                    kind: "credit_course",
-                    id: name.to_owned(),
-                    title: name.to_owned(),
-                    summary: format!("credit catalog course {name}"),
-                    body,
-                    source: "credits_catalog.json".to_owned(),
-                    fields,
-                    status: None,
-                });
             }
+            if let Some(Value::Array(majors)) = course.get("majors") {
+                for major in majors {
+                    if let Some(major) = major.as_str() {
+                        fields.push(("major".to_owned(), major.to_owned()));
+                        body.push('\n');
+                        body.push_str(major);
+                    }
+                }
+            }
+            entries.push(Entry {
+                kind: "credit_course",
+                id: name.to_owned(),
+                title: name.to_owned(),
+                summary: format!("credit catalog course {name}"),
+                body,
+                source: "credits_catalog.json".to_owned(),
+                fields,
+                status: None,
+            });
         }
     }
     for (path, text) in DOCS {
@@ -562,7 +565,10 @@ fn occurrences(haystack: &str, needle: &str) -> usize {
     if needle.is_empty() {
         return 0;
     }
-    haystack.to_lowercase().matches(&needle.to_lowercase()).count()
+    haystack
+        .to_lowercase()
+        .matches(&needle.to_lowercase())
+        .count()
 }
 
 fn score_entry(entry: &Entry, terms: &[String]) -> Option<(usize, String)> {
@@ -651,10 +657,10 @@ pub fn search(input: &str) -> Value {
         }
         kinds.insert(kind.clone());
     }
-    if let Some(status) = parsed.status.as_deref() {
-        if status.is_empty() || status.chars().count() > 64 {
-            return invalid("status must be 1 to 64 characters");
-        }
+    if let Some(status) = parsed.status.as_deref()
+        && (status.is_empty() || status.chars().count() > 64)
+    {
+        return invalid("status must be 1 to 64 characters");
     }
     let limit = parsed.limit.unwrap_or(DEFAULT_LIMIT);
     if limit == 0 || limit > MAX_LIMIT {
@@ -894,11 +900,7 @@ mod tests {
             "{\"query\":\"buaa\"} trailing",
             "{\"query\":\"buaa\"} {\"query\":\"buaa\"}",
         ] {
-            assert_eq!(
-                search(root)["error"],
-                "invalid_input",
-                "accepted {root}"
-            );
+            assert_eq!(search(root)["error"], "invalid_input", "accepted {root}");
         }
         // A duplicate member stays a duplicate member: the last one never
         // silently replaces the first one.
@@ -907,11 +909,7 @@ mod tests {
             "{\"query\":\"buaa\",\"query\":\"buaa\"}",
             "{\"query\":\"buaa\",\"limit\":1,\"limit\":2}",
         ] {
-            assert_eq!(
-                search(root)["error"],
-                "invalid_input",
-                "accepted {root}"
-            );
+            assert_eq!(search(root)["error"], "invalid_input", "accepted {root}");
         }
     }
 

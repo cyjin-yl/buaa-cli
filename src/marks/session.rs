@@ -310,7 +310,9 @@ fn collect_marks_pages(
             // that was only issued on this response.
             output.0["pages_requested"] = json!(pages_requested);
             output.0["page_facts"] = json!(page_facts);
-            let reason = output["fallback_reason"].as_str().unwrap_or("page_not_admitted");
+            let reason = output["fallback_reason"]
+                .as_str()
+                .unwrap_or("page_not_admitted");
             let completeness = json!({
                 "complete": false,
                 "reasons": [reason],
@@ -364,7 +366,9 @@ fn collect_marks_pages(
                 "other_term_count",
                 "unscoped_term_row_count",
             ] {
-                let count = collected[field].as_u64().expect("marks count is an integer")
+                let count = collected[field]
+                    .as_u64()
+                    .expect("marks count is an integer")
                     + output[field].as_u64().expect("marks count is an integer");
                 collected.0[field] = json!(count);
             }
@@ -477,10 +481,10 @@ pub(crate) fn session_with_network(
     if !input.read.enabled {
         return Ok(with_provenance(json!({"result": "disabled"}), false));
     }
-    if let Some(term) = input.read.xnxqdm.as_deref() {
-        if !valid_term_code(term) {
-            return Err(session_invalid());
-        }
+    if let Some(term) = input.read.xnxqdm.as_deref()
+        && !valid_term_code(term)
+    {
+        return Err(session_invalid());
     }
     if !input.authorized {
         return Err(error(
@@ -489,7 +493,7 @@ pub(crate) fn session_with_network(
         ));
     }
     let credentials = SsoCredentials::new(&input.username, &input.password)?;
-    if *input.intent != format!("LOGIN {} marks", &*input.username) {
+    if *input.intent != format!("LOGIN {} marks", *input.username) {
         return Err(session_invalid());
     }
     if !online {
@@ -631,14 +635,13 @@ pub(crate) fn session_with_network(
             let (cookie, expiry) = session.cookie_header_for_transmission(&url)?;
             // Header preparation extends the guard before acquiring a lease.
             // Refuse echoes even if the next request is deferred or expires.
-            if let Some(refusal) = prior_page_refusal(prior_records, &|bytes| {
-                session.contains_secret_bytes(bytes)
-            }) {
+            if let Some(refusal) =
+                prior_page_refusal(prior_records, &|bytes| session.contains_secret_bytes(bytes))
+            {
                 return Ok(refusal);
             }
-            let cookie = cookie.ok_or_else(|| {
-                error("auth_latched", "the marks session has no usable cookie")
-            })?;
+            let cookie = cookie
+                .ok_or_else(|| error("auth_latched", "the marks session has no usable cookie"))?;
             let request = marks_request(&client, cookie, page_number)?;
             let lease = net::acquire(&governor)?;
             (lease, expiry, request)
@@ -662,7 +665,10 @@ pub(crate) fn session_with_network(
 /// A later page can issue a value an earlier page carried before it was
 /// identifiable as a credential. Check the earlier projection immediately,
 /// before admitting another request or returning any record.
-fn screen_prior_records(records: Option<&Value>, contains: &dyn Fn(&[u8]) -> bool) -> BodyScreening {
+fn screen_prior_records(
+    records: Option<&Value>,
+    contains: &dyn Fn(&[u8]) -> bool,
+) -> BodyScreening {
     let Some(records) = records else {
         return BodyScreening::Clear;
     };
@@ -676,7 +682,10 @@ fn screen_prior_records(records: Option<&Value>, contains: &dyn Fn(&[u8]) -> boo
     }
 }
 
-fn prior_page_refusal(records: Option<&Value>, contains: &dyn Fn(&[u8]) -> bool) -> Option<MarksPage> {
+fn prior_page_refusal(
+    records: Option<&Value>,
+    contains: &dyn Fn(&[u8]) -> bool,
+) -> Option<MarksPage> {
     let reason = match screen_prior_records(records, contains) {
         BodyScreening::Clear => return None,
         BodyScreening::Echo => "credential_echo",
@@ -772,13 +781,17 @@ fn read_marks_page(
     // for transmission and retains retired cookies and complete sent headers.
     let declarations = timetable::IssuedCookies::absorb(response.headers());
     let cookies_reviewed = declarations.complete
-        && session.absorb_gsmis_headers(url, response.headers()).is_ok();
+        && session
+            .absorb_gsmis_headers(url, response.headers())
+            .is_ok();
     issued.push(declarations);
     let contains = |candidate: &[u8]| {
         net::carries_secret(candidate, &input.username)
             || net::carries_secret(candidate, &input.password)
             || session.contains_secret_bytes(candidate)
-            || issued.iter().any(|page| page.contains_secret_bytes(candidate))
+            || issued
+                .iter()
+                .any(|page| page.contains_secret_bytes(candidate))
     };
     let prior_screening = screen_prior_records(prior_records, &contains);
     let mut bytes = Zeroizing::new(Vec::new());
@@ -862,7 +875,10 @@ mod tests {
         let rows: Vec<_> = (start..start + count)
             .map(|index| json!({"index":index,"XNXQDM":if index % 2 == 0 { "20261" } else { "20252" }}))
             .collect();
-        let raw = body(&format!(r#""totalSize":{total},"pageSize":{size},"rows":{}"#, json!(rows)));
+        let raw = body(&format!(
+            r#""totalSize":{total},"pageSize":{size},"rows":{}"#,
+            json!(rows)
+        ));
         fixture_parse(&raw, Some("20261"))
     }
 
@@ -880,7 +896,9 @@ mod tests {
         collect_marks_pages(|number, sent, _| {
             assert_eq!(number, *sent + 1);
             *sent += 1;
-            Ok(pages.next().expect("pagination requested an unexpected page"))
+            Ok(pages
+                .next()
+                .expect("pagination requested an unexpected page"))
         })
         .unwrap()
     }
@@ -957,7 +975,10 @@ mod tests {
 
     #[test]
     fn repeated_source_page_cannot_complete_collection() {
-        let output = collect_fixture([fixture_page(0, 200, 400, 200), fixture_page(0, 200, 400, 200)]);
+        let output = collect_fixture([
+            fixture_page(0, 200, 400, 200),
+            fixture_page(0, 200, 400, 200),
+        ]);
         assert_eq!(output["pages_requested"], 2);
         assert_eq!(output["source_row_count"], 200);
         assert_eq!(output["page_facts"][1]["accepted"], false);
@@ -995,7 +1016,11 @@ mod tests {
         assert_eq!(output["pages_requested"], 1);
         assert_eq!(output["completeness"]["reasons"][0], "cooldown");
 
-        for reason in ["credential_echo", "challenge_requires_human", "session_expired"] {
+        for reason in [
+            "credential_echo",
+            "challenge_requires_human",
+            "session_expired",
+        ] {
             let output = collect_fixture([
                 fixture_page(0, 200, 500, 200),
                 MarksPage {
@@ -1014,13 +1039,19 @@ mod tests {
                 *sent += 1;
                 Ok(fixture_page(0, 200, 500, 200))
             }
-            2 => Err(error("scoped_cookie_unusable", "synthetic expiry before send")),
+            2 => Err(error(
+                "scoped_cookie_unusable",
+                "synthetic expiry before send",
+            )),
             _ => panic!("a request followed credential expiry"),
         })
         .unwrap();
         assert_eq!(output["pages_requested"], 1);
         assert_eq!(output["completeness"]["complete"], false);
-        assert_eq!(output["completeness"]["reasons"][0], "scoped_cookie_unusable");
+        assert_eq!(
+            output["completeness"]["reasons"][0],
+            "scoped_cookie_unusable"
+        );
     }
 
     #[test]
@@ -1046,9 +1077,8 @@ mod tests {
         );
         let sent_header = "GS_SESSIONID=page-cookie-37; route=route-cookie-09";
         let combined = STANDARD.encode(sent_header);
-        let historical_guard = |bytes: &[u8]| {
-            issued_guard(bytes) || net::carries_secret(bytes, sent_header)
-        };
+        let historical_guard =
+            |bytes: &[u8]| issued_guard(bytes) || net::carries_secret(bytes, sent_header);
         assert_eq!(
             screen_prior_records(Some(&json!([{"KCMC":combined}])), &historical_guard),
             BodyScreening::Echo
@@ -1069,7 +1099,8 @@ mod tests {
             }
             prior_page_refusal(prior, &|bytes| net::carries_secret(bytes, header))
                 .ok_or_else(|| error("cooldown", "deferred synthetic acquisition"))
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(output["pages_requested"], 1);
         assert_eq!(output["result"], "sensitive_response_withheld");
         assert_eq!(output["fallback_reason"], "credential_echo");
@@ -1190,8 +1221,7 @@ mod tests {
 
     #[test]
     fn overbound_row_count_falls_back_instead_of_truncating() {
-        let rows = std::iter::repeat(r#"{"XNXQDM":"20261"}"#)
-            .take(MAX_ROWS + 1)
+        let rows = std::iter::repeat_n(r#"{"XNXQDM":"20261"}"#, MAX_ROWS + 1)
             .collect::<Vec<_>>()
             .join(",");
         let raw = body(&format!(r#""rows":[{rows}]"#));

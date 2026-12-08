@@ -11,10 +11,10 @@
 use crate::governor::{Governor, Outcome};
 use crate::net::Error;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 #[cfg(test)]
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -173,7 +173,9 @@ fn hex(bytes: &[u8]) -> String {
 fn state_directory() -> Result<std::path::PathBuf, Error> {
     let home = match std::env::var_os("BUAA_TEST_HOME") {
         Some(home) => std::path::PathBuf::from(home),
-        None => crate::governor::identity_home().map_err(|_| err("oauth_state_home_unavailable"))?,
+        None => {
+            crate::governor::identity_home().map_err(|_| err("oauth_state_home_unavailable"))?
+        }
     };
     let state = home.join(".buaa-cli-drive");
     std::fs::create_dir_all(&state).map_err(|_| err("oauth_state_storage_unavailable"))?;
@@ -184,11 +186,20 @@ fn state_file_path() -> Result<std::path::PathBuf, Error> {
 }
 fn locked_state(create: bool) -> Result<std::fs::File, Error> {
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(create)
-        .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(state_file_path()?)
-        .map_err(|error| if !create && error.kind() == std::io::ErrorKind::NotFound {
-            err("oauth_state_already_consumed")
-        } else { err("oauth_state_storage_unavailable") })?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(state_file_path()?)
+        .map_err(|error| {
+            if !create && error.kind() == std::io::ErrorKind::NotFound {
+                err("oauth_state_already_consumed")
+            } else {
+                err("oauth_state_storage_unavailable")
+            }
+        })?;
     fs2::FileExt::lock_exclusive(&file).map_err(|_| err("oauth_state_storage_unavailable"))?;
     Ok(file)
 }
@@ -207,15 +218,27 @@ fn arm_authorization_with_sync(
 ) -> Result<String, Error> {
     let nonce: Zeroizing<[u8; 32]> = Zeroizing::new({
         let mut bytes = [0_u8; 32];
-        openssl::rand::rand_bytes(&mut bytes).map_err(|_| err("oauth_state_entropy_unavailable"))?;
+        openssl::rand::rand_bytes(&mut bytes)
+            .map_err(|_| err("oauth_state_entropy_unavailable"))?;
         bytes
     });
-    let key = Zeroizing::new(format!("{} {} {}", host, challenge.csrf.as_str(), challenge.challenge.as_str()));
-    let mut mac = HmacSha256::new_from_slice(key.as_bytes()).map_err(|_| err("oauth_state_binding_invalid"))?;
+    let key = Zeroizing::new(format!(
+        "{} {} {}",
+        host,
+        challenge.csrf.as_str(),
+        challenge.challenge.as_str()
+    ));
+    let mut mac = HmacSha256::new_from_slice(key.as_bytes())
+        .map_err(|_| err("oauth_state_binding_invalid"))?;
     mac.update(nonce.as_slice());
     let binding = hex(&mac.finalize().into_bytes());
     let mut file = locked_state(true)?;
-    if file.metadata().map_err(|_| err("oauth_state_storage_unavailable"))?.len() != 0 {
+    if file
+        .metadata()
+        .map_err(|_| err("oauth_state_storage_unavailable"))?
+        .len()
+        != 0
+    {
         return Err(err("oauth_state_already_armed"));
     }
     let mut text = Zeroizing::new(String::new());
@@ -225,8 +248,10 @@ fn arm_authorization_with_sync(
     text.push('\0');
     text.push_str(&hex(nonce.as_slice()));
     use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|_| err("oauth_state_write_failed"))?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|_| err("oauth_state_write_failed"))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| err("oauth_state_write_failed"))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .map_err(|_| err("oauth_state_write_failed"))?;
     sync(&file).map_err(|_| {
         Error::new(
             "oauth_state_arm_uncertain",
@@ -251,8 +276,12 @@ fn consume_with_sync(
     sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<AuthorizationSink, Error> {
     let url = Url::parse(location).map_err(|_| err("oauth_callback_location_invalid"))?;
-    if url.scheme() != "https" || url.host_str() != Some(AUTHORITY_HOST) || url.port().is_some()
-        || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || url.host_str() != Some(AUTHORITY_HOST)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err(err("oauth_callback_host_unsupported"));
     }
     if url.fragment().is_some() {
@@ -286,7 +315,8 @@ fn consume_with_sync(
     }
     let mut file = locked_state(false)?;
     let mut stored = Zeroizing::new(Vec::new());
-    file.read_to_end(&mut stored).map_err(|_| err("oauth_state_storage_unavailable"))?;
+    file.read_to_end(&mut stored)
+        .map_err(|_| err("oauth_state_storage_unavailable"))?;
     if stored.is_empty() {
         return Err(err("oauth_state_already_consumed"));
     }
@@ -302,7 +332,8 @@ fn consume_with_sync(
     }
     let host = String::from_utf8(parts[0].to_vec()).map_err(|_| err("oauth_state_invalid"))?;
     let binding = String::from_utf8(parts[1].to_vec()).map_err(|_| err("oauth_state_invalid"))?;
-    if host != AUTHORITY_HOST || !constant_time_equal(binding.as_bytes(), state.unwrap().as_bytes()) {
+    if host != AUTHORITY_HOST || !constant_time_equal(binding.as_bytes(), state.unwrap().as_bytes())
+    {
         return Err(err("oauth_state_binding_mismatch"));
     }
     let code = code.unwrap();
@@ -310,7 +341,8 @@ fn consume_with_sync(
         return Err(err("oauth_callback_code_too_long"));
     }
     let digest = hex(&Sha256::digest(code.as_bytes()));
-    file.set_len(0).map_err(|_| err("oauth_state_write_failed"))?;
+    file.set_len(0)
+        .map_err(|_| err("oauth_state_write_failed"))?;
     sync(&file).map_err(|_| {
         Error::new(
             "oauth_state_consumption_uncertain",
@@ -324,7 +356,12 @@ fn consume_with_sync(
     })
 }
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len() && left.iter().zip(right).fold(0_u8, |diff, (a, b)| diff | (a ^ b)) == 0
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
 }
 /// The bounded private token exchange sink: the consumed code is sealed in
 /// memory and only its digest is public.
@@ -441,48 +478,44 @@ fn decoded_string_literals(bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
                     index += 1;
                     break;
                 }
-                b'\\' => {
-                    match *bytes.get(index + 1)? {
-                        escaped @ (b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
-                            out.push(match escaped {
-                                b'b' => 0x08,
-                                b'f' => 0x0C,
-                                b'n' => b'\n',
-                                b'r' => b'\r',
-                                b't' => b'\t',
-                                plain => plain,
-                            });
-                            index += 2;
-                        }
-                        b'u' => {
-                            let first = hex4(bytes.get(index + 2..index + 6)?)?;
-                            index += 6;
-                            let scalar = if (0xD800..0xDC00).contains(&first) {
-                                if bytes.get(index) != Some(&b'\\')
-                                    || bytes.get(index + 1) != Some(&b'u')
-                                {
-                                    return None;
-                                }
-                                let low = hex4(bytes.get(index + 2..index + 6)?)?;
-                                if !(0xDC00..0xE000).contains(&low) {
-                                    return None;
-                                }
-                                index += 6;
-                                0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00)
-                            } else if (0xDC00..0xE000).contains(&first) {
-                                return None;
-                            } else {
-                                first
-                            };
-                            out.extend_from_slice(
-                                char::from_u32(scalar)?
-                                    .encode_utf8(&mut [0; 4])
-                                    .as_bytes(),
-                            );
-                        }
-                        _ => return None,
+                b'\\' => match *bytes.get(index + 1)? {
+                    escaped @ (b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
+                        out.push(match escaped {
+                            b'b' => 0x08,
+                            b'f' => 0x0C,
+                            b'n' => b'\n',
+                            b'r' => b'\r',
+                            b't' => b'\t',
+                            plain => plain,
+                        });
+                        index += 2;
                     }
-                }
+                    b'u' => {
+                        let first = hex4(bytes.get(index + 2..index + 6)?)?;
+                        index += 6;
+                        let scalar = if (0xD800..0xDC00).contains(&first) {
+                            if bytes.get(index) != Some(&b'\\')
+                                || bytes.get(index + 1) != Some(&b'u')
+                            {
+                                return None;
+                            }
+                            let low = hex4(bytes.get(index + 2..index + 6)?)?;
+                            if !(0xDC00..0xE000).contains(&low) {
+                                return None;
+                            }
+                            index += 6;
+                            0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00)
+                        } else if (0xDC00..0xE000).contains(&first) {
+                            return None;
+                        } else {
+                            first
+                        };
+                        out.extend_from_slice(
+                            char::from_u32(scalar)?.encode_utf8(&mut [0; 4]).as_bytes(),
+                        );
+                    }
+                    _ => return None,
+                },
                 byte => {
                     out.push(byte);
                     index += 1;
@@ -1431,12 +1464,18 @@ macro_rules! drive_object {
     };
 }
 
-drive_object!(ObjectVersion { docid: String, rev: String, sha256: String });
+drive_object!(ObjectVersion {
+    docid: String,
+    rev: String,
+    sha256: String
+});
 
 impl<'de> Deserialize<'de> for WriteObservation {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         // Both observations must be explicit. Null asserts absence.
-        fn presence<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<ObjectVersion>, D::Error> {
+        fn presence<'de, D: serde::Deserializer<'de>>(
+            input: D,
+        ) -> Result<Option<ObjectVersion>, D::Error> {
             Option::deserialize(input)
         }
         #[derive(Deserialize)]
@@ -1449,30 +1488,50 @@ impl<'de> Deserialize<'de> for WriteObservation {
             target: Option<ObjectVersion>,
         }
         let fields: Fields = object(input)?;
-        Ok(Self { parent_rev: fields.parent_rev, source: fields.source, target: fields.target })
+        Ok(Self {
+            parent_rev: fields.parent_rev,
+            source: fields.source,
+            target: fields.target,
+        })
     }
 }
 
 fn sha256_string(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn observed_confirmation(intent: &Intent, observation: &WriteObservation) -> Result<String, Error> {
     intent.exact()?;
     if observation.parent_rev.is_empty()
-        || observation.source.as_ref().map(|v| (v.docid.as_str(), v.rev.as_str()))
-            != intent.source_docid.as_deref().zip(intent.source_rev.as_deref())
-        || [&observation.source, &observation.target].into_iter().flatten().any(|version| {
-            version.docid.is_empty() || version.rev.is_empty() || !sha256_string(&version.sha256)
-        })
+        || observation
+            .source
+            .as_ref()
+            .map(|v| (v.docid.as_str(), v.rev.as_str()))
+            != intent
+                .source_docid
+                .as_deref()
+                .zip(intent.source_rev.as_deref())
+        || [&observation.source, &observation.target]
+            .into_iter()
+            .flatten()
+            .any(|version| {
+                version.docid.is_empty()
+                    || version.rev.is_empty()
+                    || !sha256_string(&version.sha256)
+            })
     {
         return Err(err("mutation_observation_mismatch_or_invalid"));
     }
     if intent.overwrites == Some(false) && observation.target.is_some() {
         return Err(err("mutation_preview_drift"));
     }
-    let bytes = Zeroizing::new(serde_json::to_vec(&("drive_observed_preview_v1", intent, observation))
-        .map_err(|_| err("invalid_intent"))?);
+    let bytes = Zeroizing::new(
+        serde_json::to_vec(&("drive_observed_preview_v1", intent, observation))
+            .map_err(|_| err("invalid_intent"))?,
+    );
     Ok(digest(&bytes))
 }
 
@@ -1481,22 +1540,32 @@ fn claim_confirmation(confirmation: &str) -> Result<(), Error> {
     if let Some(home) = std::env::var_os("BUAA_TEST_HOME") {
         return claim_in_home(std::path::Path::new(&home), confirmation);
     }
-    let home = crate::governor::identity_home().map_err(|_| err("mutation_admission_storage_unavailable"))?;
+    let home = crate::governor::identity_home()
+        .map_err(|_| err("mutation_admission_storage_unavailable"))?;
     claim_in_home(&home, confirmation)
 }
 
 fn claim_in_home(home: &std::path::Path, confirmation: &str) -> Result<(), Error> {
     let home_directory = crate::governor::open_directory(home, false, false)
         .map_err(|_| err("mutation_admission_storage_unavailable"))?;
-    let directory = crate::governor::open_directory(&home.join(".buaa-cli-drive-admissions"), true, true)
-        .map_err(|_| err("mutation_admission_storage_unavailable"))?;
-    let file = crate::governor::open_child(&directory, confirmation, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
-        .map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists {
+    let directory =
+        crate::governor::open_directory(&home.join(".buaa-cli-drive-admissions"), true, true)
+            .map_err(|_| err("mutation_admission_storage_unavailable"))?;
+    let file = crate::governor::open_child(
+        &directory,
+        confirmation,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+    )
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
             err("mutation_preview_already_consumed")
         } else {
             err("mutation_admission_storage_unavailable")
-        })?;
-    file.sync_all().and_then(|()| directory.sync_all()).and_then(|()| home_directory.sync_all())
+        }
+    })?;
+    file.sync_all()
+        .and_then(|()| directory.sync_all())
+        .and_then(|()| home_directory.sync_all())
         .map_err(|_| err("mutation_admission_durability_unknown"))
 }
 
@@ -1543,7 +1612,11 @@ fn audit_pages(pages: &[RetainedPage]) -> Value {
             reason = "snapshot_bound_exceeded";
             break;
         }
-        if page.docids.iter().any(|id| id.is_empty() || !ids.insert(id.as_str())) {
+        if page
+            .docids
+            .iter()
+            .any(|id| id.is_empty() || !ids.insert(id.as_str()))
+        {
             reason = "snapshot_duplicate_or_invalid_entry";
             break;
         }
@@ -1806,7 +1879,12 @@ impl Input {
             }),
             "audit_pages" => decode!(AuditPages { pages: Vec<RetainedPage> }),
             "preview" => decode!(Preview { intent: Intent, observation: Option<WriteObservation> }),
-            "commit" => decode!(Commit { intent: Intent, observation: WriteObservation, confirmation: Secret, explicit: bool }),
+            "commit" => decode!(Commit {
+                intent: Intent,
+                observation: WriteObservation,
+                confirmation: Secret,
+                explicit: bool
+            }),
             _ => Err(<serde_json::Error as serde::de::Error>::custom(
                 "unknown operation",
             )),
@@ -1835,10 +1913,7 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
     };
     let execute = || -> Result<Value, Error> {
         Ok(match request {
-            Input::AuthUrl {
-                host,
-                raw_base64,
-            } => {
+            Input::AuthUrl { host, raw_base64 } => {
                 let _ = base(&host)?;
                 if raw_base64.is_none() {
                     return Err(err("oauth_authorization_requires_login_challenge"));
@@ -1893,14 +1968,12 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                     Err(reason) => blocked(reason),
                 }
             }
-            Input::Consume { location } => {
-                match consume(&location) {
-                    Ok(sink) => {
-                        json!({"status":"structured","network_performed":false,"sink":sink.public()})
-                    }
-                    Err(error) => blocked(error.code),
+            Input::Consume { location } => match consume(&location) {
+                Ok(sink) => {
+                    json!({"status":"structured","network_performed":false,"sink":sink.public()})
                 }
-            }
+                Err(error) => blocked(error.code),
+            },
             Input::List {
                 host,
                 access_token,
@@ -2017,16 +2090,27 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                 }
                 audit_pages(&pages)
             }
-            Input::Preview { intent, observation: Some(observation) } => {
+            Input::Preview {
+                intent,
+                observation: Some(observation),
+            } => {
                 let confirmation = observed_confirmation(&intent, &observation)?;
                 json!({"status":"structured","preview":{"confirmation":confirmation,
                     "preview_immutable":true,"evidence_source":"operator_supplied",
                     "commit_scope":"offline_admission_only"},"network_performed":false})
             }
-            Input::Preview { intent, observation: None } => {
+            Input::Preview {
+                intent,
+                observation: None,
+            } => {
                 json!({"status":"structured","preview":Preview::new(intent)?.inspect()})
             }
-            Input::Commit { intent, observation, confirmation, explicit } => {
+            Input::Commit {
+                intent,
+                observation,
+                confirmation,
+                explicit,
+            } => {
                 if online {
                     return Err(err("remote_mutation_contract_unconfirmed"));
                 }
@@ -2098,7 +2182,11 @@ pub fn schema() -> Value {
         "properties":{"parent_rev":nonempty,"source":version,"target":version}});
     let mut branches = Vec::new();
     for (operation, required, mut properties) in [
-        ("auth_url", vec!["host"], json!({"host":string,"raw_base64":optional_string})),
+        (
+            "auth_url",
+            vec!["host"],
+            json!({"host":string,"raw_base64":optional_string}),
+        ),
         ("consume", vec!["location"], json!({"location":nonempty})),
         (
             "login_challenge",
@@ -2142,13 +2230,24 @@ pub fn schema() -> Value {
             vec!["action", "manifest", "docid", "rev", "length", "raw_base64"],
             json!({"action":{"enum":["record","verify"]},"manifest":{"type":"object","required":["records"],"properties":{"records":{"type":"object","additionalProperties":{"type":"string"}}}},"docid":string,"rev":string,"length":integer,"raw_base64":string}),
         ),
-        ("preview", vec!["intent"], json!({"intent":intent,"observation":{"anyOf":[observation,{"type":"null"}]}})),
-        ("commit", vec!["intent","observation","confirmation","explicit"],
-            json!({"intent":intent,"observation":observation,"confirmation":sha256,"explicit":{"type":"boolean"}})),
-        ("audit_pages", vec!["pages"], json!({"pages":{"type":"array","maxItems":1000,
+        (
+            "preview",
+            vec!["intent"],
+            json!({"intent":intent,"observation":{"anyOf":[observation,{"type":"null"}]}}),
+        ),
+        (
+            "commit",
+            vec!["intent", "observation", "confirmation", "explicit"],
+            json!({"intent":intent,"observation":observation,"confirmation":sha256,"explicit":{"type":"boolean"}}),
+        ),
+        (
+            "audit_pages",
+            vec!["pages"],
+            json!({"pages":{"type":"array","maxItems":1000,
             "items":{"type":"object","additionalProperties":false,"required":["complete","docids"],
                 "properties":{"cursor":optional_string,"next_cursor":optional_string,"complete":{"type":"boolean"},
-                    "docids":{"type":"array","maxItems":MAX_SNAPSHOT_ENTRIES,"items":nonempty}}}}})),
+                    "docids":{"type":"array","maxItems":MAX_SNAPSHOT_ENTRIES,"items":nonempty}}}}}),
+        ),
     ] {
         properties["operation"] = json!({"const":operation});
         let mut required = required;
@@ -2272,8 +2371,7 @@ mod numeric_read_regression {
     #[test]
     pub(super) fn normalized_numeric_credential_is_withheld() {
         let error = admit_read_body(libraries_path(), 200, BODY, MIME, "1000.0", false)
-            .err()
-            .expect("numeric credential must not be projected");
+            .expect_err("numeric credential must not be projected");
         assert_eq!(error.code, "credential_echo_withheld");
         assert_eq!(error.message, "drive contract refused; no automatic retry");
     }
@@ -2290,8 +2388,7 @@ mod numeric_read_regression {
             "unrelated-secret",
             true,
         )
-        .err()
-        .expect("a response that issued a session cookie must not be projected");
+        .expect_err("a response that issued a session cookie must not be projected");
         assert_eq!(error.code, "session_cookie_refused");
         // The same body without cookie issuance is admitted, so the refusal is
         // caused by issuance alone.
@@ -2435,7 +2532,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unsafe_url["status"], "blocked");
-        assert_eq!(unsafe_url["reason"], "oauth_authorization_requires_login_challenge");
+        assert_eq!(
+            unsafe_url["reason"],
+            "oauth_authorization_requires_login_challenge"
+        );
         assert_eq!(unsafe_url["network_performed"], Value::Null);
         let challenge =
             STANDARD.encode(br#"{"challenge":"secret_fixture","csrftoken":"csrf_fixture"}"#);
@@ -2639,7 +2739,7 @@ mod tests {
             )
             .unwrap();
             let state = governor.status().unwrap();
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             assert!(state.cooldown_wait > std::time::Duration::from_secs(1700));
             if !header && !expected_latch {
                 assert_eq!(assessment, crate::html::ChallengeAssessment::Unreviewed);
@@ -3108,14 +3208,20 @@ mod tests {
                 // SAFETY: the mutex is held by this guard for the whole test,
                 // so no other test touches the environment concurrently.
                 match self.previous.take() {
-                    Some(previous) => unsafe { std::env::set_var("BUAA_TEST_HOME", previous); },
-                    None => unsafe { std::env::remove_var("BUAA_TEST_HOME"); },
+                    Some(previous) => unsafe {
+                        std::env::set_var("BUAA_TEST_HOME", previous);
+                    },
+                    None => unsafe {
+                        std::env::remove_var("BUAA_TEST_HOME");
+                    },
                 }
                 let _ = std::fs::remove_dir_all(&self.home);
             }
         }
         fn fresh_home() -> Guard {
-            let lock = STATE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let lock = STATE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let home = std::env::temp_dir().join(format!(
                 "drive-oauth-{}-{}-{}",
                 std::process::id(),
@@ -3129,14 +3235,26 @@ mod tests {
             let previous = std::env::var_os("BUAA_TEST_HOME");
             // SAFETY: the lock held below is released only in this guard's
             // Drop, so the environment is exclusive for the whole test.
-            unsafe { std::env::set_var("BUAA_TEST_HOME", &home); }
-            Guard { home, previous, lock }
+            unsafe {
+                std::env::set_var("BUAA_TEST_HOME", &home);
+            }
+            Guard {
+                home,
+                previous,
+                lock,
+            }
         }
         #[test]
         fn unresolved_handoff_does_not_arm() {
             let _guard = fresh_home();
-            let challenge = STANDARD.encode(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#);
-            let out = run(&json!({"operation":"auth_url","host":AUTHORITY_HOST,"raw_base64":challenge}).to_string(), false).unwrap();
+            let challenge =
+                STANDARD.encode(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#);
+            let out = run(
+                &json!({"operation":"auth_url","host":AUTHORITY_HOST,"raw_base64":challenge})
+                    .to_string(),
+                false,
+            )
+            .unwrap();
             assert_eq!(out["reason"], "deployment_state_handoff_unconfirmed");
             assert_eq!(out["observed_browser_entry_path"], "/anyshare/oauth2/login");
             assert!(out.get("authorization_url").is_none());
@@ -3144,7 +3262,9 @@ mod tests {
             assert!(!out.to_string().contains("synthetic"));
         }
         fn arm_fixture() -> Result<String, Error> {
-            let challenge = LoginChallenge::parse(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#).unwrap();
+            let challenge =
+                LoginChallenge::parse(br#"{"challenge":"synthetic","csrftoken":"synthetic"}"#)
+                    .unwrap();
             arm_authorization(AUTHORITY_HOST, &challenge)
         }
         #[test]
@@ -3152,24 +3272,37 @@ mod tests {
             // Check the strict envelope and changed preview properties of each
             // receipt. The legacy intent schema is shared with preview input.
             fn envelope_matches(receipt: &Value, schema: &Value) -> bool {
-                let (Some(fields), Some(required)) = (receipt.as_object(), schema["required"].as_array()) else {
+                let (Some(fields), Some(required)) =
+                    (receipt.as_object(), schema["required"].as_array())
+                else {
                     return false;
                 };
-                schema["type"] == "object" && schema["additionalProperties"] == false
-                    && required.iter().all(|key| fields.contains_key(key.as_str().unwrap()))
+                schema["type"] == "object"
+                    && schema["additionalProperties"] == false
+                    && required
+                        .iter()
+                        .all(|key| fields.contains_key(key.as_str().unwrap()))
                     && fields.iter().all(|(key, value)| {
-                        let Some(property) = schema["properties"].get(key) else { return false; };
+                        let Some(property) = schema["properties"].get(key) else {
+                            return false;
+                        };
                         if let Some(expected) = property.get("const") {
                             return value == expected;
                         }
                         match key.as_str() {
                             "preview" => envelope_matches(value, property),
-                            "confirmation" => property["pattern"] == "^[0-9a-f]{64}$"
-                                && value.as_str().is_some_and(sha256_string),
-                            "reason" => property["minLength"] == 1
-                                && value.as_str().is_some_and(|reason| !reason.is_empty()),
-                            _ => property["type"] == "array" && value.is_array()
-                                || property["type"] == "object" && value.is_object(),
+                            "confirmation" => {
+                                property["pattern"] == "^[0-9a-f]{64}$"
+                                    && value.as_str().is_some_and(sha256_string)
+                            }
+                            "reason" => {
+                                property["minLength"] == 1
+                                    && value.as_str().is_some_and(|reason| !reason.is_empty())
+                            }
+                            _ => {
+                                property["type"] == "array" && value.is_array()
+                                    || property["type"] == "object" && value.is_object()
+                            }
                         }
                     })
             }
@@ -3179,21 +3312,43 @@ mod tests {
             let legacy = run(&preview.to_string(), false).unwrap();
             preview["observation"] = json!({"parent_rev":"r1","source":null,"target":null});
             let observed = run(&preview.to_string(), false).unwrap();
-            let refused = run(&json!({"operation":"auth_url","host":AUTHORITY_HOST,
-                "raw_base64":STANDARD.encode(b"fixture")}).to_string(), false).unwrap();
-            let generic = run(r#"{"operation":"auth_url","host":"bhpan.buaa.edu.cn"}"#, false).unwrap();
+            let refused = run(
+                &json!({"operation":"auth_url","host":AUTHORITY_HOST,
+                "raw_base64":STANDARD.encode(b"fixture")})
+                .to_string(),
+                false,
+            )
+            .unwrap();
+            let generic = run(
+                r#"{"operation":"auth_url","host":"bhpan.buaa.edu.cn"}"#,
+                false,
+            )
+            .unwrap();
             let contracts = schema();
-            for (name, receipt) in [("preview_output", legacy), ("preview_output", observed),
-                ("blocked_output", refused), ("blocked_output", generic)] {
+            for (name, receipt) in [
+                ("preview_output", legacy),
+                ("preview_output", observed),
+                ("blocked_output", refused),
+                ("blocked_output", generic),
+            ] {
                 let alternatives = contracts[name]["oneOf"].as_array().unwrap();
-                assert_eq!(alternatives.iter().filter(|schema| envelope_matches(&receipt, schema)).count(), 1, "{name}");
+                assert_eq!(
+                    alternatives
+                        .iter()
+                        .filter(|schema| envelope_matches(&receipt, schema))
+                        .count(),
+                    1,
+                    "{name}"
+                );
             }
         }
         #[test]
         fn concurrent_consumers_seal_only_one_code() {
             let _guard = fresh_home();
             let binding = arm_fixture().unwrap();
-            let location = format!("https://{AUTHORITY_HOST}/anyshare/oauth2/login/callback?state={binding}&code=fixture-code");
+            let location = format!(
+                "https://{AUTHORITY_HOST}/anyshare/oauth2/login/callback?state={binding}&code=fixture-code"
+            );
             let request = json!({"operation":"consume","location":location}).to_string();
             let file = std::fs::File::open(state_file_path().unwrap()).unwrap();
             fs2::FileExt::lock_exclusive(&file).unwrap();
@@ -3211,14 +3366,31 @@ mod tests {
                 }
                 drop(send);
                 ready.wait();
-                let early = receive.recv_timeout(std::time::Duration::from_millis(250)).ok();
+                let early = receive
+                    .recv_timeout(std::time::Duration::from_millis(250))
+                    .ok();
                 drop(file);
                 let receipts = early.iter().cloned().chain(receive).collect::<Vec<_>>();
                 (early.is_some(), receipts)
             });
-            assert!(!early, "a consumer returned while the state file was locked");
-            assert_eq!(receipts.iter().filter(|out| out["sink"]["code_sealed"] == true).count(), 1);
-            assert_eq!(receipts.iter().filter(|out| out["reason"] == "oauth_state_already_consumed").count(), 1);
+            assert!(
+                !early,
+                "a consumer returned while the state file was locked"
+            );
+            assert_eq!(
+                receipts
+                    .iter()
+                    .filter(|out| out["sink"]["code_sealed"] == true)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                receipts
+                    .iter()
+                    .filter(|out| out["reason"] == "oauth_state_already_consumed")
+                    .count(),
+                1
+            );
         }
         #[test]
         fn occupied_destination_requires_overwrite() {
@@ -3229,11 +3401,18 @@ mod tests {
                 let intent = json!({"operation":operation,"source_docid":"source","source_rev":"r1",
                     "target_path":"/dest/name","parent_docid":"parent","expected_name":"name",
                     "ondup":1,"overwrites":false});
-                let mut input = json!({"operation":"preview","intent":intent,"observation":observation});
-                assert_eq!(run(&input.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+                let mut input =
+                    json!({"operation":"preview","intent":intent,"observation":observation});
+                assert_eq!(
+                    run(&input.to_string(), false).unwrap()["reason"],
+                    "mutation_preview_drift"
+                );
                 input["intent"]["ondup"] = json!(3);
                 input["intent"]["overwrites"] = json!(true);
-                assert_eq!(run(&input.to_string(), false).unwrap()["status"], "structured");
+                assert_eq!(
+                    run(&input.to_string(), false).unwrap()["status"],
+                    "structured"
+                );
             }
         }
         #[test]
@@ -3242,15 +3421,21 @@ mod tests {
             let intent = json!({"operation":"move","source_docid":"source","source_rev":"source-r1",
                 "target_path":"/dest/name","parent_docid":"parent","expected_name":"name",
                 "ondup":1,"overwrites":false});
-            let version = |docid: &str| json!({"docid":docid,"rev":"source-r1","sha256":"a".repeat(64)});
-            let observation = json!({"parent_rev":"parent-r1","source":version("source"),"target":null});
-            let preview_input = json!({"operation":"preview","intent":intent,"observation":observation});
+            let version =
+                |docid: &str| json!({"docid":docid,"rev":"source-r1","sha256":"a".repeat(64)});
+            let observation =
+                json!({"parent_rev":"parent-r1","source":version("source"),"target":null});
+            let preview_input =
+                json!({"operation":"preview","intent":intent,"observation":observation});
             let preview = run(&preview_input.to_string(), false).unwrap();
             let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
             let commit = json!({"operation":"commit","intent":intent,"observation":observation,
                 "confirmation":confirmation,"explicit":true});
             for (key, value) in [
-                ("source", json!({"docid":"source","rev":"source-r1","sha256":"b".repeat(64)})),
+                (
+                    "source",
+                    json!({"docid":"source","rev":"source-r1","sha256":"b".repeat(64)}),
+                ),
                 ("target", version("new-target")),
                 ("parent_rev", json!("parent-r2")),
             ] {
@@ -3261,10 +3446,19 @@ mod tests {
             }
             let mut changed = commit.clone();
             changed["intent"]["operation"] = json!("copy");
-            assert_eq!(run(&changed.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+            assert_eq!(
+                run(&changed.to_string(), false).unwrap()["reason"],
+                "mutation_preview_drift"
+            );
             changed = commit.clone();
-            changed["observation"].as_object_mut().unwrap().remove("target");
-            assert_eq!(run(&changed.to_string(), false).unwrap()["reason"], "invalid_input_or_unknown_field");
+            changed["observation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("target");
+            assert_eq!(
+                run(&changed.to_string(), false).unwrap()["reason"],
+                "invalid_input_or_unknown_field"
+            );
 
             let mut overwrite = preview_input.clone();
             overwrite["intent"]["ondup"] = json!(3);
@@ -3275,27 +3469,51 @@ mod tests {
             overwrite["explicit"] = json!(true);
             overwrite["confirmation"] = preview["preview"]["confirmation"].clone();
             overwrite["observation"]["target"]["sha256"] = json!("b".repeat(64));
-            assert_eq!(run(&overwrite.to_string(), false).unwrap()["reason"], "mutation_preview_drift");
+            assert_eq!(
+                run(&overwrite.to_string(), false).unwrap()["reason"],
+                "mutation_preview_drift"
+            );
 
             let mut private = commit.clone();
             private["confirmation"] = json!("synthetic-private-marker");
             let result = run(&private.to_string(), false).unwrap();
             assert_eq!(result["reason"], "explicit_confirmation_required");
             assert!(!result.to_string().contains("synthetic-private-marker"));
-            assert_eq!(run(&commit.to_string(), true).unwrap()["reason"], "remote_mutation_contract_unconfirmed");
+            assert_eq!(
+                run(&commit.to_string(), true).unwrap()["reason"],
+                "remote_mutation_contract_unconfirmed"
+            );
             let commit = commit.to_string();
             let receipts = std::thread::scope(|scope| {
                 let first = scope.spawn(|| run(&commit, false).unwrap());
                 let second = scope.spawn(|| run(&commit, false).unwrap());
                 [first.join().unwrap(), second.join().unwrap()]
             });
-            assert_eq!(receipts.iter().filter(|item| item["admission"] == "recorded").count(), 1);
-            assert_eq!(receipts.iter().filter(|item| item["reason"] == "mutation_preview_already_consumed").count(), 1);
-            let recorded = receipts.iter().find(|item| item["admission"] == "recorded").unwrap();
+            assert_eq!(
+                receipts
+                    .iter()
+                    .filter(|item| item["admission"] == "recorded")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                receipts
+                    .iter()
+                    .filter(|item| item["reason"] == "mutation_preview_already_consumed")
+                    .count(),
+                1
+            );
+            let recorded = receipts
+                .iter()
+                .find(|item| item["admission"] == "recorded")
+                .unwrap();
             assert_eq!(recorded["mutation_performed"], false);
             assert_eq!(recorded["remote_postcondition"], "unknown");
             assert!(!recorded.to_string().contains(confirmation));
-            assert_eq!(run(&commit, false).unwrap()["reason"], "mutation_preview_already_consumed");
+            assert_eq!(
+                run(&commit, false).unwrap()["reason"],
+                "mutation_preview_already_consumed"
+            );
         }
         #[test]
         fn private_state_and_sealed_sink() {
@@ -3306,10 +3524,18 @@ mod tests {
             assert_eq!(binding.len(), 64);
             assert!(path.exists());
             // A second arm with a fresh nonce is refused while one is pending.
-            assert!(matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed"));
+            assert!(
+                matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed")
+            );
             // The armed binding admits the callback exactly once.
-            let location = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&scope=fixture&code=fixture-code");
-            let out = run(&json!({"operation":"consume","location":location}).to_string(), true).unwrap();
+            let location = format!(
+                "https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&scope=fixture&code=fixture-code"
+            );
+            let out = run(
+                &json!({"operation":"consume","location":location}).to_string(),
+                true,
+            )
+            .unwrap();
             assert_eq!(out["status"], "structured");
             assert_eq!(out["network_performed"], false);
             assert_eq!(out["sink"]["code_sealed"], true);
@@ -3318,16 +3544,32 @@ mod tests {
             assert!(!out.to_string().contains("fixture-code"));
             assert!(std::fs::read(&path).unwrap().is_empty());
             // A second consume is refused: the binding was consumed.
-            let replay = run(&json!({"operation":"consume","location":location}).to_string(), true).unwrap();
+            let replay = run(
+                &json!({"operation":"consume","location":location}).to_string(),
+                true,
+            )
+            .unwrap();
             assert_eq!(replay["reason"], "oauth_state_already_consumed");
             // A foreign binding is refused and leaves the armed state intact.
             let second = arm_fixture().unwrap();
-            let foreign = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&code=f2");
-            let rejected = run(&json!({"operation":"consume","location":foreign}).to_string(), true).unwrap();
+            let foreign = format!(
+                "https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}&code=f2"
+            );
+            let rejected = run(
+                &json!({"operation":"consume","location":foreign}).to_string(),
+                true,
+            )
+            .unwrap();
             assert_eq!(rejected["reason"], "oauth_state_binding_mismatch");
             assert!(path.exists());
-            let admitted = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={second}&code=admitted");
-            let ok = run(&json!({"operation":"consume","location":admitted}).to_string(), true).unwrap();
+            let admitted = format!(
+                "https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={second}&code=admitted"
+            );
+            let ok = run(
+                &json!({"operation":"consume","location":admitted}).to_string(),
+                true,
+            )
+            .unwrap();
             assert_eq!(ok["status"], "structured");
             // Once consumed, the binding can be armed and consumed again.
             let rearmed = arm_fixture().unwrap();
@@ -3348,60 +3590,80 @@ mod tests {
             );
             let error = consume_with_sync(&location, |file| {
                 assert_eq!(file.metadata().unwrap().len(), 0);
-                let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+                let contender = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .unwrap();
                 let lock_error = fs2::FileExt::try_lock_exclusive(&contender).unwrap_err();
                 assert_eq!(lock_error.kind(), std::io::ErrorKind::WouldBlock);
                 Err(std::io::Error::from_raw_os_error(libc::EIO))
             })
-            .err()
-            .expect("a sync failure must withhold the sink");
+            .expect_err("a sync failure must withhold the sink");
             assert_eq!(error.code, "oauth_state_consumption_uncertain");
             assert!(std::fs::read(&path).unwrap().is_empty());
-            assert!(matches!(consume(&location), Err(error) if error.code == "oauth_state_already_consumed"));
+            assert!(
+                matches!(consume(&location), Err(error) if error.code == "oauth_state_already_consumed")
+            );
         }
 
         #[test]
         fn arm_sync_failure_reports_uncertain_after_locked_write() {
             let _guard = fresh_home();
             let path = state_file_path().unwrap();
-            let challenge = LoginChallenge::parse(
-                br#"{"challenge":"synthetic","csrftoken":"example"}"#,
-            )
-            .unwrap();
+            let challenge =
+                LoginChallenge::parse(br#"{"challenge":"synthetic","csrftoken":"example"}"#)
+                    .unwrap();
             let error = arm_authorization_with_sync(AUTHORITY_HOST, &challenge, |file| {
                 assert!(file.metadata().unwrap().len() > 0);
-                let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+                let contender = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .unwrap();
                 let lock_error = fs2::FileExt::try_lock_exclusive(&contender).unwrap_err();
                 assert_eq!(lock_error.kind(), std::io::ErrorKind::WouldBlock);
                 Err(std::io::Error::from_raw_os_error(libc::EIO))
             })
             .unwrap_err();
             assert_eq!(error.code, "oauth_state_arm_uncertain");
-            assert!(matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed"));
+            assert!(
+                matches!(arm_fixture(), Err(error) if error.code == "oauth_state_already_armed")
+            );
         }
 
         #[test]
         fn callback_admission_and_private_echo() {
             let _guard = fresh_home();
             let binding = arm_fixture().unwrap();
-            let base_location = format!("https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}");
+            let base_location = format!(
+                "https://bhpan.buaa.edu.cn:443/anyshare/oauth2/login/callback?state={binding}"
+            );
             for (suffix, reason) in [
                 ("", "oauth_callback_field_missing"),
                 ("&code=", "oauth_callback_field_missing"),
                 ("&code=f1&code=f2", "oauth_callback_code_duplicate"),
-                ("&code=f1&scope=s1&scope=s2", "oauth_callback_field_unexpected"),
+                (
+                    "&code=f1&scope=s1&scope=s2",
+                    "oauth_callback_field_unexpected",
+                ),
                 ("&code=f1&extra=1", "oauth_callback_field_unexpected"),
                 ("#fragment", "oauth_callback_fragment_unsupported"),
             ] {
                 let out = run(
-                    &json!({"operation":"consume","location":base_location.clone()+suffix}).to_string(),
+                    &json!({"operation":"consume","location":base_location.clone()+suffix})
+                        .to_string(),
                     false,
                 )
                 .unwrap();
                 assert_eq!(out["reason"], reason, "{suffix}");
             }
             let entry = base_location.replace("/login/callback?", "/login?");
-            let out = run(&json!({"operation":"consume","location": format!("{entry}&code=f1")}).to_string(), false).unwrap();
+            let out = run(
+                &json!({"operation":"consume","location": format!("{entry}&code=f1")}).to_string(),
+                false,
+            )
+            .unwrap();
             assert_eq!(out["reason"], "oauth_callback_path_unsupported");
             let out = run(
                 &json!({"operation":"consume","location":"https://evil.example/anyshare/oauth2/login/callback?state=1&code=2"}).to_string(),
@@ -3429,20 +3691,31 @@ mod tests {
         let cursor = "synthetic-private-cursor";
         let first = json!({"next_cursor":cursor,"complete":false,"docids":["a"]});
         let terminal = json!({"cursor":cursor,"complete":true,"docids":["b"]});
-        let audit = |pages| run(&json!({"operation":"audit_pages","pages":pages}).to_string(), false).unwrap();
+        let audit = |pages| {
+            run(
+                &json!({"operation":"audit_pages","pages":pages}).to_string(),
+                false,
+            )
+            .unwrap()
+        };
         let missing = audit(json!([first]));
         assert_eq!(missing["complete"], false);
         assert_eq!(missing["entries_admitted"], 1);
         assert_eq!(missing["fallback_reason"], "continuation_page_missing");
         assert!(!missing.to_string().contains(cursor));
-        let repeated = audit(json!([first,{"cursor":cursor,"next_cursor":cursor,"complete":false,"docids":["b"]}]));
+        let repeated = audit(
+            json!([first,{"cursor":cursor,"next_cursor":cursor,"complete":false,"docids":["b"]}]),
+        );
         assert_eq!(repeated["fallback_reason"], "continuation_cursor_repeated");
         assert_eq!(repeated["complete"], false);
-        let complete = audit(json!([first,terminal]));
+        let complete = audit(json!([first, terminal]));
         assert_eq!(complete["complete"], true);
         assert_eq!(complete["entries_admitted"], 2);
         assert!(!complete.to_string().contains(cursor));
-        assert_eq!(audit(json!([first,terminal,terminal]))["fallback_reason"], "page_after_terminal");
+        assert_eq!(
+            audit(json!([first, terminal, terminal]))["fallback_reason"],
+            "page_after_terminal"
+        );
     }
     #[test]
     fn local_integrity() {

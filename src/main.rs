@@ -351,8 +351,7 @@ fn run_spoc(args: &[String]) -> CliResult {
                 "expected at most one of --online or --refresh".into(),
             ));
         }
-        let output =
-            buaa_cli::spoc::inventory(&read_input()?, online).map_err(service_error)?;
+        let output = buaa_cli::spoc::inventory(&read_input()?, online).map_err(service_error)?;
         return emit(&output);
     }
     let (page, flags) = match (operation, args.get(1).map(String::as_str)) {
@@ -673,9 +672,13 @@ fn json_text(value: &Value, key: &str) -> String {
 fn run_os_lab(args: &[String]) -> CliResult {
     let operation = match args.first().map(String::as_str) {
         Some(operation @ ("read" | "plan" | "workflow" | "validate")) => operation,
-        _ => return Err(
-            ("unsupported", 3, "expected os-lab read, plan, workflow or validate".into()),
-        ),
+        _ => {
+            return Err((
+                "unsupported",
+                3,
+                "expected os-lab read, plan, workflow or validate".into(),
+            ));
+        }
     };
     // Validation is pure local input checking: it has no online form, and is
     // refused before stdin is read so no caller payload is consumed.
@@ -688,11 +691,7 @@ fn run_os_lab(args: &[String]) -> CliResult {
             ));
         }
         if !args[1..].is_empty() {
-            return Err((
-                "invalid_input",
-                2,
-                "os-lab validate takes no flags".into(),
-            ));
+            return Err(("invalid_input", 2, "os-lab validate takes no flags".into()));
         }
         let input = Zeroizing::new(read_input()?);
         let output = buaa_cli::os_lab::validate_plan(input.as_str()).map_err(service_error)?;
@@ -780,7 +779,10 @@ fn run_coursegrading(args: &[String]) -> CliResult {
         }
         "submit" => {
             let input = Zeroizing::new(read_input()?);
-            if !input.trim_start_matches([' ', '\t', '\r', '\n']).starts_with('{') {
+            if !input
+                .trim_start_matches([' ', '\t', '\r', '\n'])
+                .starts_with('{')
+            {
                 return Err((
                     "invalid_input",
                     2,

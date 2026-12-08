@@ -94,7 +94,10 @@ fn commit_refuses_ambiguous_and_unknown_identity_fields() {
         r#"{{"preview":{},"target":{{"course_id":"course","assignment_id":"first","assignment_id":"assignment","problem_id":"problem"}}}}"#,
         serde_json::to_string(&receipt).unwrap(),
     );
-    assert_eq!(submit_confirmed(&request).unwrap_err().code, "invalid_input");
+    assert_eq!(
+        submit_confirmed(&request).unwrap_err().code,
+        "invalid_input"
+    );
     let mut request = commit_request(&receipt);
     request["target"]["other_id"] = json!("extra");
     assert_eq!(
@@ -108,7 +111,10 @@ fn commit_refuses_ambiguous_and_unknown_identity_fields() {
         "invalid_input"
     );
     let trailing = format!("{} {{}}", commit_request(&receipt));
-    assert_eq!(submit_confirmed(&trailing).unwrap_err().code, "invalid_input");
+    assert_eq!(
+        submit_confirmed(&trailing).unwrap_err().code,
+        "invalid_input"
+    );
     let legacy = json!({
         "course_id": receipt.course_id,
         "assignment_id": receipt.assignment_id,
@@ -147,7 +153,10 @@ fn postcondition_requires_one_exact_authoritative_verdict() {
     let key = admit_submission(&receipt, &BTreeSet::new(), false).unwrap();
     let classified = |evidence| classify_postcondition(&receipt, evidence);
     assert_eq!(classified(PostconditionEvidence::Unobserved), Unknown);
-    assert_eq!(classified(PostconditionEvidence::NoRequestSent), NotSubmitted);
+    assert_eq!(
+        classified(PostconditionEvidence::NoRequestSent),
+        NotSubmitted
+    );
     assert_eq!(
         classified(PostconditionEvidence::RequestSentAwaitingVerdict),
         SubmittedUnconfirmed
@@ -158,7 +167,10 @@ fn postcondition_requires_one_exact_authoritative_verdict() {
     let authoritative = |attempt_id: &str, verdicts: &[AuthoritativeVerdict<'_>]| {
         classify_postcondition(
             &receipt,
-            PostconditionEvidence::Authoritative { attempt_id, verdicts },
+            PostconditionEvidence::Authoritative {
+                attempt_id,
+                verdicts,
+            },
         )
     };
     assert_eq!(authoritative(attempt, &[accepted()]), Accepted);
@@ -166,9 +178,24 @@ fn postcondition_requires_one_exact_authoritative_verdict() {
     assert_eq!(authoritative("", &[accepted()]), Unknown);
     for responses in [
         vec![],
-        vec![response("elsewhere", &key, attempt, SubmissionVerdict::Accepted)],
-        vec![response("problem", "unmatched", attempt, SubmissionVerdict::Accepted)],
-        vec![response("problem", &key, "earlier", SubmissionVerdict::Accepted)],
+        vec![response(
+            "elsewhere",
+            &key,
+            attempt,
+            SubmissionVerdict::Accepted,
+        )],
+        vec![response(
+            "problem",
+            "unmatched",
+            attempt,
+            SubmissionVerdict::Accepted,
+        )],
+        vec![response(
+            "problem",
+            &key,
+            "earlier",
+            SubmissionVerdict::Accepted,
+        )],
         vec![accepted(), accepted()],
         vec![accepted(), rejected()],
     ] {
@@ -180,9 +207,18 @@ fn postcondition_requires_one_exact_authoritative_verdict() {
 fn status_never_promotes_an_unverified_submission() {
     let schema = schema();
     for (body, expected_result) in [
-        (br#"[{"ret":"1"},{"content":"Accepted"}]"#.as_slice(), "judging_status"),
-        (br#"[{"ret":"1"},{"content":"Accepted"},{"content":"Rejected"}]"#.as_slice(), "judging_status"),
-        (br#"{"status":200,"submission_postcondition":"accepted"}"#.as_slice(), "fallback"),
+        (
+            br#"[{"ret":"1"},{"content":"Accepted"}]"#.as_slice(),
+            "judging_status",
+        ),
+        (
+            br#"[{"ret":"1"},{"content":"Accepted"},{"content":"Rejected"}]"#.as_slice(),
+            "judging_status",
+        ),
+        (
+            br#"{"status":200,"submission_postcondition":"accepted"}"#.as_slice(),
+            "fallback",
+        ),
         (b"unparseable".as_slice(), "fallback"),
     ] {
         let result = parse_status(body, Some("application/json"));
@@ -195,17 +231,27 @@ fn status_never_promotes_an_unverified_submission() {
             .iter()
             .find(|v| v["properties"]["result"]["const"] == expected_result)
             .unwrap();
-        assert_eq!(variant["properties"]["submission_postcondition"]["const"], "unknown");
+        assert_eq!(
+            variant["properties"]["submission_postcondition"]["const"],
+            "unknown"
+        );
     }
-    assert_eq!(schema["operations"]["submit"]["stdin_request"], "submit_request");
+    assert_eq!(
+        schema["operations"]["submit"]["stdin_request"],
+        "submit_request"
+    );
 }
 
 #[test]
 fn saved_preview_schema_requires_observed_preview_evidence() {
     let (_directory, receipt) = fixture();
     let schema = schema();
-    let basis = &schema["submit_request"]["properties"]["preview"]["properties"]["evidence_basis"]["properties"];
-    assert_eq!(basis["observation"]["const"], receipt.evidence_basis.observation.as_str());
+    let basis = &schema["submit_request"]["properties"]["preview"]["properties"]["evidence_basis"]
+        ["properties"];
+    assert_eq!(
+        basis["observation"]["const"],
+        receipt.evidence_basis.observation.as_str()
+    );
     assert_eq!(basis["requests_performed"]["const"], 0);
 }
 
@@ -218,9 +264,17 @@ fn submit_cli_classifies_invalid_receipts_and_duplicate_submissions() {
     let submit = |request: &Value| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_buaa"))
             .args(["coursegrading", "submit"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().unwrap();
-        child.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     };
     let check_error = |request: &Value, exit, code: &str| {

@@ -1854,15 +1854,15 @@ mod tests {
 
     fn validate_schema(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
         let fail = |message: &str| Err(format!("{path}: {message} for {value}"));
-        if let Some(expected) = schema.get("const") {
-            if value != expected {
-                return fail("const mismatch");
-            }
+        if let Some(expected) = schema.get("const")
+            && value != expected
+        {
+            return fail("const mismatch");
         }
-        if let Some(expected) = schema.get("enum").and_then(Value::as_array) {
-            if !expected.contains(value) {
-                return fail("enum mismatch");
-            }
+        if let Some(expected) = schema.get("enum").and_then(Value::as_array)
+            && !expected.contains(value)
+        {
+            return fail("enum mismatch");
         }
         if let Some(expected) = schema.get("type") {
             let matches = match expected {
@@ -1877,12 +1877,12 @@ mod tests {
                 return fail("type mismatch");
             }
         }
-        if let Some(object) = value.as_object() {
-            if let Some(required) = schema.get("required").and_then(Value::as_array) {
-                for key in required.iter().filter_map(Value::as_str) {
-                    if !object.contains_key(key) {
-                        return fail(&format!("missing required {key}"));
-                    }
+        if let Some(object) = value.as_object()
+            && let Some(required) = schema.get("required").and_then(Value::as_array)
+        {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(key) {
+                    return fail(&format!("missing required {key}"));
                 }
             }
         }
@@ -1905,47 +1905,45 @@ mod tests {
                 validate_schema(child, items, &format!("{path}[{index}]"))?;
             }
         }
-        if let Some(maximum) = schema.get("maxItems").and_then(Value::as_u64) {
-            if value.as_array().map_or(0, Vec::len) as u64 > maximum {
-                return fail("too many items");
-            }
+        if let Some(maximum) = schema.get("maxItems").and_then(Value::as_u64)
+            && value.as_array().map_or(0, Vec::len) as u64 > maximum
+        {
+            return fail("too many items");
         }
-        if let Some(minimum) = schema.get("minimum").and_then(Value::as_u64) {
-            if value.as_u64().is_some_and(|number| number < minimum) {
-                return fail("below minimum");
-            }
+        if let Some(minimum) = schema.get("minimum").and_then(Value::as_u64)
+            && value.as_u64().is_some_and(|number| number < minimum)
+        {
+            return fail("below minimum");
         }
-        if let Some(maximum) = schema.get("maximum").and_then(Value::as_u64) {
-            if value.as_u64().is_some_and(|number| number > maximum) {
-                return fail("above maximum");
-            }
+        if let Some(maximum) = schema.get("maximum").and_then(Value::as_u64)
+            && value.as_u64().is_some_and(|number| number > maximum)
+        {
+            return fail("above maximum");
         }
-        if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64) {
-            if value
+        if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64)
+            && value
                 .as_str()
                 .is_some_and(|text| (text.chars().count() as u64) < minimum)
-            {
-                return fail("too short");
-            }
+        {
+            return fail("too short");
         }
-        if let Some(maximum) = schema.get("maxLength").and_then(Value::as_u64) {
-            if value
+        if let Some(maximum) = schema.get("maxLength").and_then(Value::as_u64)
+            && value
                 .as_str()
                 .is_some_and(|text| (text.chars().count() as u64) > maximum)
-            {
-                return fail("too long");
-            }
+        {
+            return fail("too long");
         }
-        if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
-            if let Some(text) = value.as_str() {
-                let matches = match pattern {
-                    "^[0-9a-f]{64}$" => valid_sha256(text),
-                    "^([0-9a-f]{40}|[0-9a-f]{64})$" => valid_upstream_sha(text),
-                    other => panic!("unsupported schema pattern {other}"),
-                };
-                if !matches {
-                    return fail("pattern mismatch");
-                }
+        if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
+            && let Some(text) = value.as_str()
+        {
+            let matches = match pattern {
+                "^[0-9a-f]{64}$" => valid_sha256(text),
+                "^([0-9a-f]{40}|[0-9a-f]{64})$" => valid_upstream_sha(text),
+                other => panic!("unsupported schema pattern {other}"),
+            };
+            if !matches {
+                return fail("pattern mismatch");
             }
         }
         if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
@@ -3188,7 +3186,7 @@ mod tests {
         assert_eq!(first["bytes"], STANDARD.encode(MATERIAL));
         assert_eq!(
             first["tree_binding"]["raw_response_base64"],
-            STANDARD.encode(&tree_body(TREE_SHA, HELLO_BLOB, false))
+            STANDARD.encode(tree_body(TREE_SHA, HELLO_BLOB, false))
         );
         assert_schema(&first, &schema()["retrieve"]["output"]);
         assert_eq!(server.count.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -3343,7 +3341,7 @@ mod tests {
         assert_eq!(first["sha256"], Value::Null);
         assert_eq!(
             first["raw_evidence"]["raw_response_base64"],
-            STANDARD.encode(&tree_body(TREE_SHA, HELLO_BLOB, true))
+            STANDARD.encode(tree_body(TREE_SHA, HELLO_BLOB, true))
         );
         assert_schema(&first, &schema()["retrieve"]["output"]);
         assert_eq!(server.count.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -3453,14 +3451,14 @@ mod tests {
         let bytes = [0xff; 11];
         let tree_sha = BINARY_TREE_SHA256;
         let blob_sha = "4646e28646e4ca51ae58ec2f203902342dd2ff948be0415dd47f7b9995732f5c";
-        let request = request(&tree_sha, &blob_sha);
-        let url = request.repository.blob_url(&blob_sha).unwrap();
+        let request = request(tree_sha, blob_sha);
+        let url = request.repository.blob_url(blob_sha).unwrap();
         let cache = ResponseCache::open().unwrap();
         cache.save(&tree_response(&request, false)).unwrap();
         cache
             .save(&response(&url, &bytes, "application/octet-stream"))
             .unwrap();
-        let output = retrieve(&retrieval_input(&tree_sha, &blob_sha), false).unwrap();
+        let output = retrieve(&retrieval_input(tree_sha, blob_sha), false).unwrap();
         assert_eq!(output["result"], "raw_snapshot");
         assert_eq!(output["material_admitted"], true);
         assert_eq!(output["material_identity"]["git_object_format"], "sha256");

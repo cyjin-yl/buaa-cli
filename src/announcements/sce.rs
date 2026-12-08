@@ -473,10 +473,7 @@ fn normalize(response: &crate::net::Response, document: &Html) -> Result<Value, 
         .map(element_text);
     let published_at = published_at_raw.as_deref().and_then(parse_sce_date);
     let body = body_element(content)?;
-    let original_pdf = declared_pdf(
-        body,
-        &Url::parse(&response.url).map_err(|_| unavailable())?,
-    )?;
+    let original_pdf = declared_pdf(body, &Url::parse(&response.url).map_err(|_| unavailable())?)?;
     let (has_previews, previews) = viewer::preview_paths(content)?;
     let (paragraphs, attachment_hints, attachments_found) =
         article_body(body, original_pdf.is_some())?;
@@ -606,22 +603,21 @@ fn bind_article_listing(
     let source = listing_url(client, source_page)?;
     let listing = client.get(&source, false, |response| {
         let base = Url::parse(&response.url).map_err(|_| unavailable())?;
-        let document =
-            match college_html(response).and_then(|html| {
-                refuse_unsafe_listing(response, &html)?;
-                parse_listing_document(&html, &base)
-            }) {
-                Ok(document) => document,
-                Err(_) if is_safe_public_fallback(response) => {
-                    return Ok(html_fallback(
-                        response,
-                        "announcements_list",
-                        "sce",
-                        "sce_listing_selector_contract",
-                    ));
-                }
-                Err(error) => return Err(error),
-            };
+        let document = match college_html(response).and_then(|html| {
+            refuse_unsafe_listing(response, &html)?;
+            parse_listing_document(&html, &base)
+        }) {
+            Ok(document) => document,
+            Err(_) if is_safe_public_fallback(response) => {
+                return Ok(html_fallback(
+                    response,
+                    "announcements_list",
+                    "sce",
+                    "sce_listing_selector_contract",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         if !document
             .entries
             .iter()
@@ -863,8 +859,7 @@ mod tests {
         );
     }
 
-    const SCE_PDF: &str =
-        "/__local/C/C7/70/AAAAAAAAAAAAAAAAAAAAAAAAAAA_BBBBBBBB_123.pdf";
+    const SCE_PDF: &str = "/__local/C/C7/70/AAAAAAAAAAAAAAAAAAAAAAAAAAA_BBBBBBBB_123.pdf";
 
     fn article_fixture(body: &str, metadata: &str) -> String {
         format!(
@@ -928,7 +923,10 @@ mod tests {
             result["embedded_document"]["original_pdf_url"],
             format!("https://sce.buaa.edu.cn{SCE_PDF}")
         );
-        assert_eq!(result["embedded_document"]["original_document_verified"], false);
+        assert_eq!(
+            result["embedded_document"]["original_document_verified"],
+            false
+        );
         let mixed = article_fixture(&(viewer + "<p>Whole source paragraph.</p>"), metadata);
         let out = normalize_fixture(&mixed).unwrap();
         assert_eq!(out["result"], "partial_text");
@@ -974,7 +972,9 @@ mod tests {
             format!("<p>Source prose.</p><script type='application/json'>{call}</script>"),
             format!("<p>Source prose.</p><script src='/external.js'>{call}</script>"),
             format!("<p>Source prose.</p><script>// {call}\n</script>"),
-            format!(r#"<p>Source prose.</p><script>var inert='showVsbpdfIframe("{SCE_PDF}","100%");';</script>"#),
+            format!(
+                r#"<p>Source prose.</p><script>var inert='showVsbpdfIframe("{SCE_PDF}","100%");';</script>"#
+            ),
         ] {
             let page = article_fixture(&body, metadata);
             let out = normalize_fixture(&page).unwrap();
@@ -990,9 +990,7 @@ mod tests {
         ] {
             let page = article_fixture(&body, metadata);
             assert_eq!(
-                normalize_fixture(&page)
-                    .unwrap_err()
-                    .code,
+                normalize_fixture(&page).unwrap_err().code,
                 "unavailable",
                 "unsupported declaration {body}"
             );
@@ -1016,9 +1014,7 @@ mod tests {
         ] {
             let page = article_fixture(&format!("<p>Source prose.</p>{body}"), metadata);
             assert_eq!(
-                normalize_fixture(&page)
-                    .unwrap_err()
-                    .code,
+                normalize_fixture(&page).unwrap_err().code,
                 "unavailable",
                 "foreign or ambiguous declaration {body}"
             );

@@ -82,8 +82,7 @@ const EVALUATION_HOST: &str = "spoc.buaa.edu.cn";
 /// then declares its session landing on plaintext HTTP; the exact
 /// `/yjsxkapp/` upgrade in `upgraded_service_callback` keeps every request
 /// encrypted while preserving the issued path.
-const YJSXK_CAS_SERVICE: &str =
-    "https://yjsxk.buaa.edu.cn/yjsxkapp/sys/xsxkappbuaa/index.do";
+const YJSXK_CAS_SERVICE: &str = "https://yjsxk.buaa.edu.cn/yjsxkapp/sys/xsxkappbuaa/index.do";
 const YJSXK_HOST: &str = "yjsxk.buaa.edu.cn";
 const EVALUATION_CAS_SERVICE: &str = "https://spoc.buaa.edu.cn/pjxt/cas";
 const MAX_TERMINAL_CREDENTIAL_BYTES: usize = 4096;
@@ -431,7 +430,9 @@ impl<'a> SessionCredentials<'a> {
     pub(super) fn contains_secret_bytes(&self, bytes: &[u8]) -> bool {
         self.supplied.is_some_and(|header| {
             crate::net::carries_secret(bytes, header)
-                || header.split(';').any(|pair| echoes_cookie_pair(bytes, pair.trim_matches(' ')))
+                || header
+                    .split(';')
+                    .any(|pair| echoes_cookie_pair(bytes, pair.trim_matches(' ')))
         }) || self.stored.cookies.iter().any(|cookie| {
             let pair = Zeroizing::new(format!("{}={}", cookie.name, cookie.value));
             echoes_cookie_pair(bytes, &pair)
@@ -446,7 +447,11 @@ impl<'a> SessionCredentials<'a> {
         let echoes = |bytes: &[u8]| {
             self.contains_secret_bytes(bytes) || crate::net::carries_secret(bytes, header)
         };
-        echoes(&response.body) || response.headers.values().any(|value| echoes(value.as_bytes()))
+        echoes(&response.body)
+            || response
+                .headers
+                .values()
+                .any(|value| echoes(value.as_bytes()))
     }
 
     pub(super) fn json_contains_secret(&self, value: &Value, header: &str) -> bool {
@@ -455,9 +460,9 @@ impl<'a> SessionCredentials<'a> {
                 Value::String(text) => echoes(text.as_bytes()),
                 Value::Number(number) => echoes(number.to_string().as_bytes()),
                 Value::Array(values) => values.iter().any(|value| any_text(value, echoes)),
-                Value::Object(fields) => fields.iter().any(|(key, value)| {
-                    echoes(key.as_bytes()) || any_text(value, echoes)
-                }),
+                Value::Object(fields) => fields
+                    .iter()
+                    .any(|(key, value)| echoes(key.as_bytes()) || any_text(value, echoes)),
                 _ => false,
             }
         }
@@ -480,9 +485,7 @@ fn echoes_cookie_pair(bytes: &[u8], pair: &str) -> bool {
         ("tenant_code", digits) if (1..=8).contains(&digits.len()) => {
             digits.iter().all(u8::is_ascii_digit)
         }
-        ("login_cmc_type", [digit]) | ("cmc_version", [b'v', digit]) => {
-            digit.is_ascii_digit()
-        }
+        ("login_cmc_type", [digit]) | ("cmc_version", [b'v', digit]) => digit.is_ascii_digit(),
         _ => false,
     };
     !flag && carries_cookie_value(bytes, value)
@@ -3669,6 +3672,7 @@ fn query_names(url: &Url) -> Value {
 
 /// Perform one request and follow the reviewed redirect chain by hand. A
 /// redirect to any other host is refused rather than followed.
+#[allow(clippy::too_many_arguments)]
 fn send(
     lease: &mut RequestLease<'_>,
     client: &Client,
@@ -4284,15 +4288,19 @@ fn shuttle_callback_cgi(suffix: &str) -> bool {
         if name.is_empty() || name.len() > MAX_NAME {
             return false;
         }
-        if !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        if !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
             return false;
         }
         if value.is_empty() || value.len() > MAX_VALUE {
             return false;
         }
-        if !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || b"%._~-".contains(&byte)
-        }) {
+        if !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"%._~-".contains(&byte))
+        {
             return false;
         }
     }
@@ -6568,7 +6576,7 @@ impl ServiceSession {
             CasService::Byxt => BYXT_HOST,
             CasService::Gsmis => GSMIS_HOST,
             CasService::Shuttle => SHUTTLE_HOST,
-CasService::Evaluation => EVALUATION_HOST,
+            CasService::Evaluation => EVALUATION_HOST,
             CasService::Iclass => ICLASS_HOST,
             CasService::Yjsxk => YJSXK_HOST,
             CasService::Judge => JUDGE_HOST,
@@ -6834,11 +6842,9 @@ pub(crate) fn authenticate_service(
     // The landing must actually be the relying party's own origin. A 500 from
     // the sign-on service itself is not a relying-party failure and says
     // nothing about the credential, so it stays unconfirmed.
-    if landed
-        .url
-        .host_str()
-        .is_some_and(|host| classify_relying_party_handoff(host, landed.status) == HandoffOutcome::ServerError)
-    {
+    if landed.url.host_str().is_some_and(|host| {
+        classify_relying_party_handoff(host, landed.status) == HandoffOutcome::ServerError
+    }) {
         return Err(Error::new(
             "relying_party_error",
             "The relying party failed the ticket exchange with an HTTP 500 server error; the credential was not rejected.",
@@ -6950,7 +6956,8 @@ pub(crate) fn authenticate_service(
                             | Some(FINANCE_DEPARTMENT_ALIAS_HOST)
                     )
                     && !landed.body.trim().is_empty()
-                    && login_content_type_label(landed.content_type.as_deref()) == Some("text/html");
+                    && login_content_type_label(landed.content_type.as_deref())
+                        == Some("text/html");
                 if !answered_by_the_deployment {
                     return Err(admission_failed(
                         "The finance handoff could not be confirmed; no retry was performed.",
@@ -6973,9 +6980,8 @@ pub(crate) fn authenticate_service(
                     "The shuttle handoff could not be confirmed; no retry was performed.",
                 ));
             }
-            let probe =
-                Url::parse("https://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage")
-                    .map_err(|_| invalid())?;
+            let probe = Url::parse("https://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage")
+                .map_err(|_| invalid())?;
             if !matches!(jar.select_cookies(&probe, true), ScopedCookies::Ready(_, _)) {
                 return Err(admission_failed(
                     "The shuttle handoff supplied no usable scoped cookie; no retry was performed.",
@@ -8235,7 +8241,7 @@ mod tests {
                 assert!(output["form"].is_null());
                 assert_eq!(output["active_challenge_control"], *active, "{html}");
                 let status = governor.status().unwrap();
-                assert_eq!(status.safety_latched, false);
+                assert!(!status.safety_latched);
                 assert!(!status.authentication_armed);
                 assert!(!status.cooldown_wait.is_zero());
             }
@@ -8318,7 +8324,7 @@ mod tests {
                 };
                 let output = finish_login_inspection(lease, &page, &url).unwrap();
                 assert_eq!(output["safety_latched"], false, "{kind:?}/{code}");
-                assert_eq!(governor.status().unwrap().safety_latched, false);
+                assert!(!governor.status().unwrap().safety_latched);
                 assert!(!governor.status().unwrap().authentication_armed);
             }
         }

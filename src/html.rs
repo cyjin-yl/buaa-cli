@@ -34,8 +34,7 @@ const CHALLENGE_MARKERS: [&str; 9] = [
     "校验码",
 ];
 const FORMATTING_ELEMENTS: [&str; 14] = [
-    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
-    "u",
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
 ];
 
 pub(crate) fn is_html_element(element: ElementRef<'_>) -> bool {
@@ -187,11 +186,18 @@ pub(crate) fn assess_challenge_body(
         }
     };
     let (text, within_budget) = bounded_text_prefix(decoded);
-    let retained_meta = text.as_bytes().windows(4).any(|part| part.eq_ignore_ascii_case(b"meta"));
+    let retained_meta = text
+        .as_bytes()
+        .windows(4)
+        .any(|part| part.eq_ignore_ascii_case(b"meta"));
     let (text, token_budget_complete) = token_work_prefix(text);
-    if matches!(mime, ChallengeMime::Html { charset: HtmlCharset::Absent } | ChallengeMime::Ambiguous)
-        && (source_encoding_unreviewed(text)
-            || (retained_meta && (!token_budget_complete || !within_budget)))
+    if matches!(
+        mime,
+        ChallengeMime::Html {
+            charset: HtmlCharset::Absent
+        } | ChallengeMime::Ambiguous
+    ) && (source_encoding_unreviewed(text)
+        || (retained_meta && (!token_budget_complete || !within_budget)))
     {
         // Without transport encoding authority, in-document declarations may
         // change even ASCII-looking markup. Do not guess the effective codec.
@@ -209,7 +215,9 @@ pub(crate) fn assess_challenge_body(
             let facts = document_facts(bytes);
             let declared = matches!(
                 mime,
-                ChallengeMime::Html { charset: HtmlCharset::Absent } | ChallengeMime::Ambiguous
+                ChallengeMime::Html {
+                    charset: HtmlCharset::Absent
+                } | ChallengeMime::Ambiguous
             ) && facts.foreign_charset;
             if facts.stylesheet || declared {
                 return ChallengeAssessment::Unreviewed;
@@ -296,8 +304,8 @@ fn document_facts(bytes: &[u8]) -> DocumentFacts {
             break;
         }
         let after = &bytes[index..];
-        let doctype = ascii_at(after, 0, b"<!doctype")
-            && html_name_delimiter(after.get(b"<!doctype".len()));
+        let doctype =
+            ascii_at(after, 0, b"<!doctype") && html_name_delimiter(after.get(b"<!doctype".len()));
         if doctype {
             let mut quote = None;
             let mut end = None;
@@ -328,7 +336,9 @@ fn document_facts(bytes: &[u8]) -> DocumentFacts {
             break;
         }
         let bogus_end = after.starts_with(b"</")
-            && after.get(2).is_some_and(|byte| !byte.is_ascii_alphabetic() && *byte != b'>');
+            && after
+                .get(2)
+                .is_some_and(|byte| !byte.is_ascii_alphabetic() && *byte != b'>');
         if after.starts_with(b"<?") || after.starts_with(b"<!") || bogus_end {
             // Bogus comments end at the first '>', regardless of quotes.
             if let Some(end) = bytes[index + 2..].iter().position(|byte| *byte == b'>') {
@@ -568,7 +578,9 @@ fn ascii_suffix(value: &str, suffix: &str) -> bool {
     value
         .as_bytes()
         .get(value.len().saturating_sub(suffix.len())..)
-        .is_some_and(|tail| tail.len() == suffix.len() && tail.eq_ignore_ascii_case(suffix.as_bytes()))
+        .is_some_and(|tail| {
+            tail.len() == suffix.len() && tail.eq_ignore_ascii_case(suffix.as_bytes())
+        })
 }
 
 fn challenge_mime(content_type: Option<&str>) -> ChallengeMime {
@@ -586,7 +598,8 @@ fn challenge_mime(content_type: Option<&str>) -> ChallengeMime {
         ChallengeMime::Html {
             charset: html_charset(content_type),
         }
-    } else if kind.eq_ignore_ascii_case("application") && subtype.eq_ignore_ascii_case("xhtml+xml") {
+    } else if kind.eq_ignore_ascii_case("application") && subtype.eq_ignore_ascii_case("xhtml+xml")
+    {
         ChallengeMime::Xhtml
     } else {
         ChallengeMime::NonHtml {
@@ -609,14 +622,20 @@ fn html_charset(content_type: &str) -> HtmlCharset {
     match declared_html_charset(content_type) {
         Err(()) => HtmlCharset::Invalid,
         Ok(None) => HtmlCharset::Absent,
-        Ok(Some(value)) if value.eq_ignore_ascii_case("utf-8") || value.eq_ignore_ascii_case("utf8") => HtmlCharset::Utf8,
+        Ok(Some(value))
+            if value.eq_ignore_ascii_case("utf-8") || value.eq_ignore_ascii_case("utf8") =>
+        {
+            HtmlCharset::Utf8
+        }
         Ok(Some(_)) => HtmlCharset::Other,
     }
 }
 
 /// Parse charset parameters with the same quote, escape and conflict rules as
 /// challenge admission. The caller decides which declared encodings it supports.
-pub(crate) fn declared_html_charset(content_type: &str) -> Result<Option<std::borrow::Cow<'_, str>>, ()> {
+pub(crate) fn declared_html_charset(
+    content_type: &str,
+) -> Result<Option<std::borrow::Cow<'_, str>>, ()> {
     let mut declared: Option<std::borrow::Cow<'_, str>> = None;
     let Some((_, mut remaining)) = content_type.split_once(';') else {
         return Ok(None);
@@ -752,7 +771,9 @@ fn comment_end(bytes: &[u8]) -> CommentEnd {
         if bytes[index] == b'-' && bytes[index + 1] == b'-' {
             match bytes.get(index + 2) {
                 Some(b'>') => return CommentEnd::Closed(index + 3),
-                Some(b'!') if bytes.get(index + 3) == Some(&b'>') => return CommentEnd::Bang(index + 4),
+                Some(b'!') if bytes.get(index + 3) == Some(&b'>') => {
+                    return CommentEnd::Bang(index + 4);
+                }
                 _ => {}
             }
         }
@@ -807,7 +828,9 @@ fn challenge_text_cue(value: &str) -> bool {
         return true;
     }
     // Only the spaced English marker can emerge from whitespace folding.
-    if !value.as_bytes().windows(b"verification".len())
+    if !value
+        .as_bytes()
+        .windows(b"verification".len())
         .any(|part| part.eq_ignore_ascii_case(b"verification"))
     {
         return false;
@@ -1078,9 +1101,9 @@ fn classify_declaration(property: &str, value: &str) -> Option<(CssValue, bool)>
         "display" => match body.as_str() {
             "none" => CssValue::Hide,
             "inline" | "block" | "inline-block" | "flow-root" | "list-item" | "table" | "flex"
-            | "grid" | "run-in" | "inline-table" | "table-row" | "table-cell"
-            | "table-caption" | "table-column" | "table-column-group" | "table-row-group"
-            | "table-footer-group" | "inline-flex" | "inline-grid" => CssValue::Show,
+            | "grid" | "run-in" | "inline-table" | "table-row" | "table-cell" | "table-caption"
+            | "table-column" | "table-column-group" | "table-row-group" | "table-footer-group"
+            | "inline-flex" | "inline-grid" => CssValue::Show,
             _ => CssValue::Unknown,
         },
         "visibility" => match body.as_str() {
@@ -1194,10 +1217,7 @@ fn author_stylesheet_present(document: &Html) -> bool {
     let Ok(styles) = Selector::parse("style") else {
         return true;
     };
-    if document
-        .select(&styles)
-        .any(|style| !inert_ancestor(style))
-    {
+    if document.select(&styles).any(|style| !inert_ancestor(style)) {
         return true;
     }
     let Ok(links) = Selector::parse("link") else {
@@ -1250,7 +1270,11 @@ fn challenge_activity(
         }
     };
     let visibility_hidden = || {
-        if form_action || element.children().any(|child| ElementRef::wrap(child).is_some()) {
+        if form_action
+            || element
+                .children()
+                .any(|child| ElementRef::wrap(child).is_some())
+        {
             // Descendants may override inherited visibility.
             SourceActivity::Ambiguous
         } else {
@@ -1290,9 +1314,10 @@ fn challenge_activity(
         return structurally_hidden();
     }
     // Popovers are not necessarily shown; script/browser state is unavailable.
-    if lineage.iter().any(|member| {
-        is_html_element(*member) && member.value().attr("popover").is_some()
-    }) {
+    if lineage
+        .iter()
+        .any(|member| is_html_element(*member) && member.value().attr("popover").is_some())
+    {
         return SourceActivity::Ambiguous;
     }
     let styles: Vec<StyleKinds> = lineage
@@ -1391,9 +1416,24 @@ fn top_level_declarative_shadow_root(element: ElementRef<'_>) -> bool {
 fn html_void_name(name: &str) -> bool {
     matches!(
         name,
-        "area" | "base" | "basefont" | "bgsound" | "br" | "col" | "embed" | "frame"
-            | "hr" | "img" | "input" | "keygen" | "link" | "meta" | "param"
-            | "source" | "track" | "wbr"
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
     )
 }
 
@@ -1474,8 +1514,20 @@ impl TokenSink for SourceBudget {
             }
             if matches!(
                 name,
-                "p" | "li" | "dd" | "dt" | "option" | "optgroup" | "table" | "tr"
-                    | "td" | "th" | "thead" | "tbody" | "tfoot" | "select" | "template"
+                "p" | "li"
+                    | "dd"
+                    | "dt"
+                    | "option"
+                    | "optgroup"
+                    | "table"
+                    | "tr"
+                    | "td"
+                    | "th"
+                    | "thead"
+                    | "tbody"
+                    | "tfoot"
+                    | "select"
+                    | "template"
             ) {
                 self.depth_trusted.set(false);
             }
@@ -1507,7 +1559,11 @@ impl TokenSink for SourceBudget {
 }
 
 fn source_encoding_unreviewed(text: &str) -> bool {
-    if !text.as_bytes().windows(4).any(|part| part.eq_ignore_ascii_case(b"meta")) {
+    if !text
+        .as_bytes()
+        .windows(4)
+        .any(|part| part.eq_ignore_ascii_case(b"meta"))
+    {
         return false;
     }
     let input = BufferQueue::default();
@@ -1595,45 +1651,67 @@ impl<F: FnMut(&Token)> TokenSink for ObservedTreeBuilder<F> {
         self.inner.process_token(token, line)
     }
 
-    fn end(&self) { self.inner.end(); }
+    fn end(&self) {
+        self.inner.end();
+    }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
-        self.inner.adjusted_current_node_present_but_not_in_html_namespace()
+        self.inner
+            .adjusted_current_node_present_but_not_in_html_namespace()
     }
 }
 
 /// Parse a complete HTML source under the same byte, token, stack and node
 /// budgets as challenge admission, observing the tokens fed to the native
 /// tree builder. An exhausted budget never returns a partial document.
-pub(crate) fn bounded_html_with_tokens<F: FnMut(&Token)>(text: &str, observer: F) -> Result<Html, ()> {
+pub(crate) fn bounded_html_with_tokens<F: FnMut(&Token)>(
+    text: &str,
+    observer: F,
+) -> Result<Html, ()> {
     let (text, bytes_complete) = bounded_text_prefix(text);
     let (text, token_complete) = token_work_prefix(text);
     let (text, source_complete) = source_prefix(text);
-    if !(bytes_complete && token_complete && source_complete) { return Err(()); }
+    if !(bytes_complete && token_complete && source_complete) {
+        return Err(());
+    }
 
     let inner = TreeBuilder::new(HtmlTreeSink::new(Html::new_document()), Default::default());
-    let tokenizer = Tokenizer::new(ObservedTreeBuilder { inner, observer: RefCell::new(observer) }, Default::default());
+    let tokenizer = Tokenizer::new(
+        ObservedTreeBuilder {
+            inner,
+            observer: RefCell::new(observer),
+        },
+        Default::default(),
+    );
     let input = BufferQueue::default();
     let source = StrTendril::from_slice(text);
     let mut start = 0usize;
     while start < text.len() {
         let mut end = (start + CHALLENGE_PARSE_CHUNK_BYTES).min(text.len());
-        while !text.is_char_boundary(end) { end -= 1; }
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
         input.push_back(source.subtendril(start as u32, (end - start) as u32));
         while let TokenizerResult::Script(_) = tokenizer.feed(&input) {}
         let count = LiveHandleCount(Cell::new(0));
         tokenizer.sink.inner.trace_handles(&count);
         let nodes = tokenizer.sink.inner.sink.0.borrow().tree.nodes().len();
-        if count.0.get() > MAX_CHALLENGE_DOM_DEPTH || nodes > MAX_CHALLENGE_DOM_ELEMENTS { return Err(()); }
+        if count.0.get() > MAX_CHALLENGE_DOM_DEPTH || nodes > MAX_CHALLENGE_DOM_ELEMENTS {
+            return Err(());
+        }
         start = end;
     }
     while let TokenizerResult::Script(_) = tokenizer.feed(&input) {}
-    if !input.is_empty() { return Err(()); }
+    if !input.is_empty() {
+        return Err(());
+    }
     tokenizer.end();
     let count = LiveHandleCount(Cell::new(0));
     tokenizer.sink.inner.trace_handles(&count);
     let nodes = tokenizer.sink.inner.sink.0.borrow().tree.nodes().len();
-    if count.0.get() > MAX_CHALLENGE_DOM_DEPTH || nodes > MAX_CHALLENGE_DOM_ELEMENTS { return Err(()); }
+    if count.0.get() > MAX_CHALLENGE_DOM_DEPTH || nodes > MAX_CHALLENGE_DOM_ELEMENTS {
+        return Err(());
+    }
     Ok(tokenizer.sink.inner.sink.finish())
 }
 
@@ -1687,10 +1765,10 @@ fn assess_html_challenge(text: &str) -> (ChallengeAssessment, bool) {
                     .filter_map(|name| value.attr(name))
                     .any(challenge_text_cue)
                 || value.attr("autocomplete").is_some_and(|text| {
-                    text.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("one-time-code"))
+                    text.split_ascii_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case("one-time-code"))
                 })
-                || (value.name() == "label"
-                    && challenge_text_cue(&active_cue_text(element)));
+                || (value.name() == "label" && challenge_text_cue(&active_cue_text(element)));
             if review_cue {
                 unreviewed = true;
             }
@@ -1707,7 +1785,9 @@ fn assess_html_challenge(text: &str) -> (ChallengeAssessment, bool) {
             Some(std::borrow::Cow::Owned(active_cue_text(element)))
         } else if value.name() == "input"
             && value.attr("type").is_some_and(|kind| {
-                ["button", "submit", "reset"].iter().any(|name| kind.eq_ignore_ascii_case(name))
+                ["button", "submit", "reset"]
+                    .iter()
+                    .any(|name| kind.eq_ignore_ascii_case(name))
             })
         {
             value.attr("value").map(std::borrow::Cow::Borrowed)
@@ -1715,7 +1795,8 @@ fn assess_html_challenge(text: &str) -> (ChallengeAssessment, bool) {
             None
         };
         if button_cue.as_deref().is_some_and(challenge_text_cue)
-            && challenge_activity(element, &disabled_fieldsets, stylesheet_present) != SourceActivity::Inert
+            && challenge_activity(element, &disabled_fieldsets, stylesheet_present)
+                != SourceActivity::Inert
         {
             unreviewed = true;
         }
@@ -1723,7 +1804,9 @@ fn assess_html_challenge(text: &str) -> (ChallengeAssessment, bool) {
             continue;
         }
         if shadow_hosts.contains(&element.id())
-            || element.ancestors().any(|ancestor| shadow_hosts.contains(&ancestor.id()))
+            || element
+                .ancestors()
+                .any(|ancestor| shadow_hosts.contains(&ancestor.id()))
         {
             // scraper leaves light DOM under the host; the browser's shadow
             // tree and slots determine whether it is actually rendered.
@@ -2006,7 +2089,12 @@ mod tests {
             assert_eq!(script_quoted_end(source.as_bytes(), &mut offset), Some(()));
             assert_eq!(&source[offset..], ";target");
         }
-        for source in [r#""unterminated"#, r#"'trailing\"#, "`active${call()}`", "not quoted"] {
+        for source in [
+            r#""unterminated"#,
+            r#"'trailing\"#,
+            "`active${call()}`",
+            "not quoted",
+        ] {
             let mut offset = 0;
             assert_eq!(script_quoted_end(source.as_bytes(), &mut offset), None);
         }
@@ -2026,49 +2114,134 @@ mod tests {
     #[test]
     fn truncated_challenge_scans_first_tail_attributes_and_comment_ends() {
         for (tail, expected) in [
-            (r#"<link rel=stylesheet rel=alternate>"#, ChallengeAssessment::Unreviewed),
-            (r#"<link rel=alternate rel=stylesheet>"#, ChallengeAssessment::Detected),
-            (r#"<link rel rel=stylesheet>"#, ChallengeAssessment::Detected),
-            (r#"<link rel='style&amp;sheet'>"#, ChallengeAssessment::Unreviewed),
+            (
+                r#"<link rel=stylesheet rel=alternate>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<link rel=alternate rel=stylesheet>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<link rel rel=stylesheet>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<link rel='style&amp;sheet'>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
             (r#"<link rel=stylesheet"#, ChallengeAssessment::Unreviewed),
-            (r#"<!-- ' --> <style>input {display:none}</style>"#, ChallengeAssessment::Unreviewed),
-            (r#"<!-- \" --!> <style>input {display:none}</style>"#, ChallengeAssessment::Unreviewed),
-            (r#"<!-- ' --> <p>ordinary</p>"#, ChallengeAssessment::Detected),
+            (
+                r#"<!-- ' --> <style>input {display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<!-- \" --!> <style>input {display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<!-- ' --> <p>ordinary</p>"#,
+                ChallengeAssessment::Detected,
+            ),
             (r#"<!-- unterminated"#, ChallengeAssessment::Unreviewed),
-            (r#"<meta charset=shift_jis charset=utf-8>"#, ChallengeAssessment::Unreviewed),
-            (r#"<meta charset=utf-8 charset=shift_jis>"#, ChallengeAssessment::Detected),
-            (r#"<meta charset charset=shift_jis>"#, ChallengeAssessment::Unreviewed),
-            (r#"<meta http-equiv=content-type http-equiv=refresh>"#, ChallengeAssessment::Unreviewed),
-            (r#"<meta http-equiv=refresh http-equiv=content-type>"#, ChallengeAssessment::Detected),
-            (r#"<meta http-equiv http-equiv=content-type>"#, ChallengeAssessment::Detected),
+            (
+                r#"<meta charset=shift_jis charset=utf-8>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<meta charset=utf-8 charset=shift_jis>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<meta charset charset=shift_jis>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<meta http-equiv=content-type http-equiv=refresh>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<meta http-equiv=refresh http-equiv=content-type>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<meta http-equiv http-equiv=content-type>"#,
+                ChallengeAssessment::Detected,
+            ),
         ] {
             let mut body = b"<input name=captcha>\xff".to_vec();
             body.extend_from_slice(tail.as_bytes());
-            assert_eq!(assess_challenge_body(&body, Some("text/html"), true), expected, "{tail}");
+            assert_eq!(
+                assess_challenge_body(&body, Some("text/html"), true),
+                expected,
+                "{tail}"
+            );
         }
     }
 
     #[test]
     fn truncated_challenge_reconsumes_invalid_tag_open_in_tail() {
-        let prefix = format!("<input name=captcha>{}", "<a></a>".repeat(MAX_CHALLENGE_FORMATTING_STARTS + 1));
+        let prefix = format!(
+            "<input name=captcha>{}",
+            "<a></a>".repeat(MAX_CHALLENGE_FORMATTING_STARTS + 1)
+        );
         for (tail, expected) in [
-            ("<<style>input { display:none }</style>", ChallengeAssessment::Unreviewed),
-            ("< <style>input { display:none }</style>", ChallengeAssessment::Unreviewed),
-            ("<0<style>input { display:none }</style>", ChallengeAssessment::Unreviewed),
-            ("<<<link rel=stylesheet href=x>", ChallengeAssessment::Unreviewed),
+            (
+                "<<style>input { display:none }</style>",
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                "< <style>input { display:none }</style>",
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                "<0<style>input { display:none }</style>",
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                "<<<link rel=stylesheet href=x>",
+                ChallengeAssessment::Unreviewed,
+            ),
             ("<<meta charset=shift_jis>", ChallengeAssessment::Unreviewed),
             ("<<span>ordinary</span>", ChallengeAssessment::Detected),
             ("<0<span>ordinary</span>", ChallengeAssessment::Detected),
-            (r#"</0 a="><style>input{display:none}</style>"#, ChallengeAssessment::Unreviewed),
-            (r#"<?bogus a="><style>input{display:none}</style>"#, ChallengeAssessment::Unreviewed),
-            (r#"<!bogus a="><style>input{display:none}</style>"#, ChallengeAssessment::Unreviewed),
-            (r#"<svg><![CDATA[><fake a="]]></svg><style>input{display:none}</style>"#, ChallengeAssessment::Unreviewed),
+            (
+                r#"</0 a="><style>input{display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<?bogus a="><style>input{display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<!bogus a="><style>input{display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
+            (
+                r#"<svg><![CDATA[><fake a="]]></svg><style>input{display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
             ("<![CDATA[unfinished", ChallengeAssessment::Unreviewed),
-            (r#"</0 a="><span>ordinary</span>"#, ChallengeAssessment::Detected),
-            ("<!doctype html><p>ordinary</p>", ChallengeAssessment::Detected),
-            (r#"<!DOCTYPE html SYSTEM "about:legacy-compat"><p>ordinary</p>"#, ChallengeAssessment::Detected),
-            ("<!-- <style> ignored --> <p>ordinary</p>", ChallengeAssessment::Detected),
-            (r#"<!doctype html SYSTEM "broken><style>input{display:none}</style>"#, ChallengeAssessment::Unreviewed),
+            (
+                r#"</0 a="><span>ordinary</span>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                "<!doctype html><p>ordinary</p>",
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<!DOCTYPE html SYSTEM "about:legacy-compat"><p>ordinary</p>"#,
+                ChallengeAssessment::Detected,
+            ),
+            (
+                "<!-- <style> ignored --> <p>ordinary</p>",
+                ChallengeAssessment::Detected,
+            ),
+            (
+                r#"<!doctype html SYSTEM "broken><style>input{display:none}</style>"#,
+                ChallengeAssessment::Unreviewed,
+            ),
         ] {
             let body = format!("{prefix}{tail}");
             assert_eq!(html_assessment(&body), expected, "{tail}");
@@ -2092,7 +2265,11 @@ mod tests {
             r#"<input type=submit value='CAPTCHA'>"#,
             r#"<input type=button value='Verification code'>"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Unreviewed, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Unreviewed,
+                "{body}"
+            );
         }
         for body in [
             r#"<button disabled>CAPTCHA</button>"#,
@@ -2119,16 +2296,38 @@ mod tests {
             r#"<svg popover><foreignObject><input name=captcha></foreignObject></svg>"#,
             r#"<button name=captcha>CAPTCHA</button>"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Detected, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Detected,
+                "{body}"
+            );
         }
     }
 
     #[test]
     fn declared_charset_shares_quoted_parameter_rules() {
-        assert_eq!(declared_html_charset("text/html; boundary=\"a;b\""), Ok(None));
-        assert_eq!(declared_html_charset(r#"text/html; charset="ut\f-8"; charset=UTF-8"#).unwrap().as_deref(), Some("UTF-8"));
-        assert_eq!(declared_html_charset("text/html; charset=shift_jis").unwrap().as_deref(), Some("shift_jis"));
-        for mime in ["text/html; charset=utf-8; charset=shift_jis", "text/html; charset=", "text/html; charset=\"utf-8", "text/html; bad"] {
+        assert_eq!(
+            declared_html_charset("text/html; boundary=\"a;b\""),
+            Ok(None)
+        );
+        assert_eq!(
+            declared_html_charset(r#"text/html; charset="ut\f-8"; charset=UTF-8"#)
+                .unwrap()
+                .as_deref(),
+            Some("UTF-8")
+        );
+        assert_eq!(
+            declared_html_charset("text/html; charset=shift_jis")
+                .unwrap()
+                .as_deref(),
+            Some("shift_jis")
+        );
+        for mime in [
+            "text/html; charset=utf-8; charset=shift_jis",
+            "text/html; charset=",
+            "text/html; charset=\"utf-8",
+            "text/html; bad",
+        ] {
             assert_eq!(declared_html_charset(mime), Err(()), "{mime}");
         }
     }
@@ -2147,7 +2346,11 @@ mod tests {
             r#"<div class="h-captcha"></div>"#,
             r#"<div class="cf-turnstile"></div>"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Detected, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Detected,
+                "{body}"
+            );
         }
     }
 
@@ -2176,7 +2379,11 @@ mod tests {
             r#"<form id="f" action="/captcha" style="display:none"></form><button form="f">Go</button>"#,
             r#"<div class="cf-turnstile" style="visibility:hidden"><span style="visibility:visible">widget</span></div>"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Unreviewed, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Unreviewed,
+                "{body}"
+            );
         }
     }
 
@@ -2217,7 +2424,11 @@ mod tests {
             r#"<input name="captcha" hidden style="display:block">"#,
             r#"<div style="visibility:hidden"><span style="visibility:visible"><input name="captcha"></span></div>"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Detected, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Detected,
+                "{body}"
+            );
         }
         for body in [
             r#"<input name="captcha" style="display:var(--challenge-display)">"#,
@@ -2288,7 +2499,9 @@ mod tests {
         }
         // A div inside foreign content breaks out into HTML and is a widget.
         assert_eq!(
-            html_assessment(r#"<svg><input name="captcha"/><div class="cf-turnstile"></div></svg>"#),
+            html_assessment(
+                r#"<svg><input name="captcha"/><div class="cf-turnstile"></div></svg>"#
+            ),
             ChallengeAssessment::Detected
         );
     }
@@ -2466,7 +2679,10 @@ mod tests {
                 assess_challenge_body(body, Some("application/vnd.github.raw+json"), false),
                 ChallengeAssessment::Unreviewed
             );
-            for mime in ["application/problem+json", "application/vnd.example.raw+json"] {
+            for mime in [
+                "application/problem+json",
+                "application/vnd.example.raw+json",
+            ] {
                 assert_eq!(
                     assess_challenge_body(body, Some(mime), true),
                     ChallengeAssessment::Unreviewed
@@ -2517,7 +2733,7 @@ mod tests {
         );
     }
 
-   #[test]
+    #[test]
     fn challenge_assessment_distinguishes_partial_reads_from_complete_documents() {
         assert_eq!(
             assess_challenge_body(b"<input name='captcha'>", Some("text/html"), false),
@@ -2681,7 +2897,10 @@ mod tests {
     #[test]
     fn challenge_assessment_bounds_source_complexity_before_parsing() {
         let many_formatting = "<b id=\"x\">".repeat(MAX_CHALLENGE_FORMATTING_STARTS + 1);
-        assert_eq!(html_assessment(&many_formatting), ChallengeAssessment::Unreviewed);
+        assert_eq!(
+            html_assessment(&many_formatting),
+            ChallengeAssessment::Unreviewed
+        );
         for prefix in ["", "<!--x--!>"] {
             let self_closing = format!(
                 "{prefix}{}",
@@ -2708,7 +2927,10 @@ mod tests {
         assert!(!source_prefix(&deep).1);
         assert_eq!(html_assessment(&deep), ChallengeAssessment::Unreviewed);
         let challenge_first = format!("<input name=captcha>{deep}");
-        assert_eq!(html_assessment(&challenge_first), ChallengeAssessment::Detected);
+        assert_eq!(
+            html_assessment(&challenge_first),
+            ChallengeAssessment::Detected
+        );
         assert_eq!(
             html_assessment(r#"<p>ordinary</p><b>bold</b>"#),
             ChallengeAssessment::Clear
@@ -2745,16 +2967,23 @@ mod tests {
         for body in [
             br#"<input name="captcha" style="display:none;all:initial">"#.as_slice(),
             br#"<input name="captcha" style="display:&#160;none">"#.as_slice(),
-            br#"<div><template shadowrootmode="open"></template><input name="captcha"></div>"#.as_slice(),
+            br#"<div><template shadowrootmode="open"></template><input name="captcha"></div>"#
+                .as_slice(),
         ] {
             let result = crate::checkin::parse_response(body, Some("text/html"));
-            assert_eq!(result["raw_evidence"]["raw_withheld_reason"], "response_safety_unreviewed");
+            assert_eq!(
+                result["raw_evidence"]["raw_withheld_reason"],
+                "response_safety_unreviewed"
+            );
             assert!(result["raw_evidence"]["data"].is_null());
         }
         let body = b"<!--><html><input name=captcha><!--tail-->";
         let evidence = crate::drive::Evidence::new(body, Some("application/pdf"), "fixture");
         assert!(evidence.raw_withheld);
-        assert_eq!(evidence.raw_withheld_reason.as_deref(), Some("response_safety_unreviewed"));
+        assert_eq!(
+            evidence.raw_withheld_reason.as_deref(),
+            Some("response_safety_unreviewed")
+        );
         assert!(evidence.raw_base64.is_empty());
     }
 
@@ -2791,22 +3020,48 @@ mod tests {
             r#"<label for="answer">验证码</label><input id="answer">"#,
             r#"<input autocomplete="one-time-code">"#,
         ] {
-            assert_eq!(html_assessment(body), ChallengeAssessment::Unreviewed, "{body}");
+            assert_eq!(
+                html_assessment(body),
+                ChallengeAssessment::Unreviewed,
+                "{body}"
+            );
             let output = crate::checkin::parse_response(body.as_bytes(), Some("text/html"));
             assert!(output["raw_evidence"]["data"].is_null());
-            assert_eq!(output["raw_evidence"]["raw_withheld_reason"], "response_safety_unreviewed");
+            assert_eq!(
+                output["raw_evidence"]["raw_withheld_reason"],
+                "response_safety_unreviewed"
+            );
         }
         let attributes = (0..40_000).map(|n| format!(" a{n}")).collect::<String>();
         let hostile = format!("<div{attributes}></div>");
         assert_eq!(html_assessment(&hostile), ChallengeAssessment::Unreviewed);
-        assert_eq!(html_assessment(&format!("<input name=captcha>{hostile}")), ChallengeAssessment::Detected);
+        assert_eq!(
+            html_assessment(&format!("<input name=captcha>{hostile}")),
+            ChallengeAssessment::Detected
+        );
         let iso = b"<meta charset=iso-2022-jp>\x1b$B<div/class=cf-turnstile>\x1b(B";
-        assert_eq!(assess_challenge_body(iso, Some("text/html"), true), ChallengeAssessment::Unreviewed);
-        assert_eq!(html_assessment("<meta charset=utf-8><input name=captcha>"), ChallengeAssessment::Detected);
-        assert_eq!(assess_challenge_body(b"<p>ordinary</p>", Some(r#"text/html; charset="utf\-8"; charset=utf-8"#), true), ChallengeAssessment::Clear);
+        assert_eq!(
+            assess_challenge_body(iso, Some("text/html"), true),
+            ChallengeAssessment::Unreviewed
+        );
+        assert_eq!(
+            html_assessment("<meta charset=utf-8><input name=captcha>"),
+            ChallengeAssessment::Detected
+        );
+        assert_eq!(
+            assess_challenge_body(
+                b"<p>ordinary</p>",
+                Some(r#"text/html; charset="utf\-8"; charset=utf-8"#),
+                true
+            ),
+            ChallengeAssessment::Clear
+        );
         for mime in ["application/pdf", "application/vnd.github.raw+json"] {
             let body = b"<!DOCTYPEhtml><html><input name=captcha>";
-            assert_eq!(assess_challenge_body(body, Some(mime), true), ChallengeAssessment::Unreviewed);
+            assert_eq!(
+                assess_challenge_body(body, Some(mime), true),
+                ChallengeAssessment::Unreviewed
+            );
             assert!(crate::drive::Evidence::new(body, Some(mime), "fixture").raw_withheld);
         }
     }
@@ -2818,24 +3073,46 @@ mod tests {
             r#"<style>button::before{content:'Verify';visibility:visible}</style><button name=captcha style='visibility:hidden!important'></button>"#,
         ] {
             assert_eq!(html_assessment(body), ChallengeAssessment::Unreviewed);
-            let out = crate::checkin::parse_response(body.as_bytes(), Some("text/html; charset=utf-8"));
-            assert_eq!(out["raw_evidence"]["raw_withheld_reason"], "response_safety_unreviewed");
-            assert_eq!(html_assessment(&format!("{body}<input name=captcha>")),
-                if body.contains("<style>") { ChallengeAssessment::Unreviewed } else { ChallengeAssessment::Detected });
+            let out =
+                crate::checkin::parse_response(body.as_bytes(), Some("text/html; charset=utf-8"));
+            assert_eq!(
+                out["raw_evidence"]["raw_withheld_reason"],
+                "response_safety_unreviewed"
+            );
+            assert_eq!(
+                html_assessment(&format!("{body}<input name=captcha>")),
+                if body.contains("<style>") {
+                    ChallengeAssessment::Unreviewed
+                } else {
+                    ChallengeAssessment::Detected
+                }
+            );
         }
         let shifted = b"<meta charset=iso-2022-jp>\x1b$B<div/class=cf-turnstile>\x1b(B";
         for mime in [None, Some("text/*"), Some("text/html")] {
-            assert_eq!(assess_challenge_body(shifted, mime, true), ChallengeAssessment::Unreviewed);
+            assert_eq!(
+                assess_challenge_body(shifted, mime, true),
+                ChallengeAssessment::Unreviewed
+            );
         }
-        let interrupted = format!("\x1b$B<div/class=cf-turnstile>\x1b(B{}<meta charset=iso-2022-jp>", "<a>".repeat(249));
-        assert_eq!(assess_challenge_body(interrupted.as_bytes(), None, true), ChallengeAssessment::Unreviewed);
+        let interrupted = format!(
+            "\x1b$B<div/class=cf-turnstile>\x1b(B{}<meta charset=iso-2022-jp>",
+            "<a>".repeat(249)
+        );
+        assert_eq!(
+            assess_challenge_body(interrupted.as_bytes(), None, true),
+            ChallengeAssessment::Unreviewed
+        );
         let attributes = (0..40_000).map(|n| format!(" a{n}")).collect::<String>();
         for opening in [r#"<div a=x" b=">""#, r#"<div a=x= " b=">""#] {
             let body = format!("{opening}{attributes}></div>");
             assert!(!token_work_prefix(&body).1);
             assert_eq!(html_assessment(&body), ChallengeAssessment::Unreviewed);
             let prefix = format!("<input name=captcha>{body}");
-            assert_eq!(assess_challenge_body(prefix.as_bytes(), Some("text/html; charset=utf-8"), true), ChallengeAssessment::Detected);
+            assert_eq!(
+                assess_challenge_body(prefix.as_bytes(), Some("text/html; charset=utf-8"), true),
+                ChallengeAssessment::Detected
+            );
         }
     }
 

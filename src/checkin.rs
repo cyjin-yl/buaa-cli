@@ -2,24 +2,24 @@
 //! scope, a class and an exact typed confirmation phrase plus a caller presence
 //! assertion, and submission still refuses with a stated reason. No HTTP
 //! fallback, QR generation, polling, retries or mutation transport.
+use crate::recordings::session as cas;
 use crate::{
     governor::{Governor, Outcome},
     net::{self, Error},
 };
-use crate::recordings::session as cas;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::{
     io::Read,
     time::{SystemTime, UNIX_EPOCH},
 };
-use std::fs;
-use std::path::PathBuf;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use url::Url;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
@@ -406,8 +406,7 @@ impl ReservationStore {
         // 0600 before the rename so the durable file is never world-readable.
         #[cfg(unix)]
         let _ = fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        fs::rename(&tmp, path)
-            .map_err(|_| error("reservation_io", "cannot publish reservation"))
+        fs::rename(&tmp, path).map_err(|_| error("reservation_io", "cannot publish reservation"))
     }
     /// Read the durable state for one account+lesson pair. Absent means armed.
     pub fn state(&self, account: &str, course_sched_id: &str) -> Result<ReservationState, Error> {
@@ -416,12 +415,7 @@ impl ReservationStore {
             Ok(text) => Ok(match text.as_str() {
                 "consumed" => ReservationState::Consumed,
                 "armed" => ReservationState::Armed,
-                _ => {
-                    return Err(error(
-                        "reservation_io",
-                        "reservation record unrecognized",
-                    ))
-                }
+                _ => return Err(error("reservation_io", "reservation record unrecognized")),
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ReservationState::Armed),
             Err(_) => Err(error("reservation_io", "cannot read reservation")),
@@ -1042,12 +1036,10 @@ impl CheckinClient {
     /// terminal credential the session layer hands over and becomes the bound
     /// account identity of the returned session.
     pub fn application_login(&self, username: &str, password: &str) -> Result<Session, Error> {
-        let credentials =
-            cas::SsoCredentials::new(username, password).map_err(|_| {
-                error("invalid_input", "credentials are not admissible")
-            })?;
-        let client = cas::http_client()
-            .map_err(|_| error("transport", "cannot initialize HTTPS client"))?;
+        let credentials = cas::SsoCredentials::new(username, password)
+            .map_err(|_| error("invalid_input", "credentials are not admissible"))?;
+        let client =
+            cas::http_client().map_err(|_| error("transport", "cannot initialize HTTPS client"))?;
         let governor = Governor::open()
             .map_err(|_| error("governor_denied", "cannot open shared governor"))?;
         let mut lease = net::acquire_kind(&governor, crate::governor::RequestKind::Authentication)
@@ -1410,13 +1402,9 @@ fn commit_gate(payload: &RunPayload) -> Result<Value, Error> {
     // commit on the same account+lesson is an idempotent no-op. The mutation
     // itself stays refused because operator presence cannot be verified remotely.
     let store = ReservationStore::default_identity()?;
-    let already = store
-        .state(session.user_id.as_str(), lesson.course_sched_id.as_str())?
+    let already = store.state(session.user_id.as_str(), lesson.course_sched_id.as_str())?
         == ReservationState::Consumed;
-    let _ = store.consume_once(
-        session.user_id.as_str(),
-        lesson.course_sched_id.as_str(),
-    )?;
+    let _ = store.consume_once(session.user_id.as_str(), lesson.course_sched_id.as_str())?;
     Ok(
         json!({"result":"unsupported","reason":"submission_disabled","blocked_reason":SUBMISSION_BLOCKED,
         "gate":"exact_confirmation_and_presence_assertion_satisfied",
@@ -1443,7 +1431,10 @@ fn schedule_postcondition(detail: Value, schedule_id: &str) -> Result<Value, Err
     if matching.next().and_then(|row| row["signStatus"].as_str()) != Some("1")
         || matching.next().is_some()
     {
-        return Err(error("postcondition_unknown", "signed state not established"));
+        return Err(error(
+            "postcondition_unknown",
+            "signed state not established",
+        ));
     }
     Ok(json!({"result":"success","response":detail["response"],"postcondition":"signStatus_1"}))
 }
@@ -1561,10 +1552,11 @@ pub fn run(input: &str, online: bool) -> Result<Value, Error> {
                 // One-shot CAS admission. Credentials arrive only through the
                 // protected stdin secret deserializer and were validated above,
                 // before this client or any lease existed.
-                client.application_login(
-                    required(p.username.as_ref().map(|s| s.as_str()))?,
-                    required(p.password.as_ref().map(|s| s.as_str()))?,
-                )
+                client
+                    .application_login(
+                        required(p.username.as_ref().map(|s| s.as_str()))?,
+                        required(p.password.as_ref().map(|s| s.as_str()))?,
+                    )
                     .map(|session| {
                         json!({"result":"authenticated","user_id":session.user_id,
                             "header":"login_name","network_performed":true,"write_performed":false})
@@ -2474,7 +2466,10 @@ mod tests {
         // commit is verifiable after a crash and a repeat commit is a no-op.
         let reread = ReservationStore::for_test(dir.clone());
         assert_eq!(reread.state("u1", "s").unwrap(), ReservationState::Consumed);
-        assert_eq!(reread.consume_once("u1", "s").unwrap(), ReservationState::Consumed);
+        assert_eq!(
+            reread.consume_once("u1", "s").unwrap(),
+            ReservationState::Consumed
+        );
         // Distinct account+lesson pairs are independent reservations.
         assert_eq!(store.state("u1", "other").unwrap(), ReservationState::Armed);
         assert_eq!(store.state("u2", "s").unwrap(), ReservationState::Armed);
@@ -2530,7 +2525,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(offline["result"], "blocked");
-        assert_eq!(offline["reason"], "online permission required; no request made");
+        assert_eq!(
+            offline["reason"],
+            "online permission required; no request made"
+        );
         // Online with one credential missing: the typed field is refused before
         // a lease is acquired, so no authentication attempt is made.
         let missing = run(
@@ -2551,7 +2549,12 @@ mod tests {
         // The 8346 loginName sink parser is the same bounded extractor the one-
         // shot CAS terminal credential feeds; it decodes percent-encoding and
         // refuses a duplicate, empty or shaped loginName.
-        assert_eq!(login_name("https://iclass.buaa.edu.cn:8346/?loginName=a%2Bb").unwrap().as_str(), "a+b");
+        assert_eq!(
+            login_name("https://iclass.buaa.edu.cn:8346/?loginName=a%2Bb")
+                .unwrap()
+                .as_str(),
+            "a+b"
+        );
         assert!(login_name("https://iclass.buaa.edu.cn:8346/?loginName=a&loginName=b").is_err());
         assert!(login_name("https://iclass.buaa.edu.cn:8346/?loginName=").is_err());
         assert!(login_name("https://iclass.buaa.edu.cn:8346/?other=1").is_err());

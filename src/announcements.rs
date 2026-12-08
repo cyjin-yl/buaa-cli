@@ -1862,8 +1862,8 @@ pub fn history(input: &str) -> Result<Value, Error> {
         && math::root_listing_source(&query.provenance.source_url);
     let legacy_listing_mse = (query.kind.is_none() || kind == Some("listing"))
         && mse::legacy_listing_source(&query.provenance.source_url);
-    let legacy_article_mse = kind == Some("article")
-        && mse::legacy_history_source(&query.provenance.source_url);
+    let legacy_article_mse =
+        kind == Some("article") && mse::legacy_history_source(&query.provenance.source_url);
     let legacy_mse = legacy_listing_mse || legacy_article_mse;
     if (query.root_view.is_some()
         && !(math_root && matches!(query.root_view, Some(HistoryRootView::News))))
@@ -1911,8 +1911,7 @@ pub fn history(input: &str) -> Result<Value, Error> {
         let mut output = if legacy_listing_mse {
             mse::parse_legacy_listing(&source, &base).map_err(|_| invalid_history())?
         } else {
-            let mut output =
-                mse::parse_legacy_article(&source).map_err(|_| invalid_history())?;
+            let mut output = mse::parse_legacy_article(&source).map_err(|_| invalid_history())?;
             output["type"] = json!("announcements_history");
             output["publisher"] = Value::Null;
             output["college"] = json!("mse");
@@ -2743,7 +2742,8 @@ mod tests {
                 "null {field} must stay a contract violation"
             );
         }
-        let input = r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","source_page":null}"#;
+        let input =
+            r#"{"article_url":"https://sce.buaa.edu.cn/info/1013/42.htm","source_page":null}"#;
         assert!(serde_json::from_str::<DocumentInput>(input).is_err());
     }
 
@@ -3326,6 +3326,4 @@ mod tests {
             "invalid_input"
         );
     }
-
-
 }

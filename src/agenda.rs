@@ -554,6 +554,7 @@ fn occurrences(
     Ok((occurrences, truncated, omitted_undated))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept(
     input: &Input,
     id: &str,
@@ -609,7 +610,9 @@ fn accept(
     })
 }
 
-fn school_times(item: &School) -> Result<Vec<(i64, Option<i64>)>, &'static str> {
+type OccurrenceTimes = Vec<(i64, Option<i64>)>;
+
+fn school_times(item: &School) -> Result<OccurrenceTimes, &'static str> {
     let start = parse_optional(item.start.as_deref(), "start")?;
     let end = parse_optional(item.end.as_deref(), "end")?;
     let due = parse_optional(item.due.as_deref(), "due")?;
@@ -623,11 +626,7 @@ fn school_times(item: &School) -> Result<Vec<(i64, Option<i64>)>, &'static str> 
     Ok(times)
 }
 
-fn expand(
-    item: &Personal,
-    from: i64,
-    to: i64,
-) -> Result<(Vec<(i64, Option<i64>)>, bool), &'static str> {
+fn expand(item: &Personal, from: i64, to: i64) -> Result<(OccurrenceTimes, bool), &'static str> {
     let start = parse_optional(item.start.as_deref(), "start")?;
     let end = parse_optional(item.end.as_deref(), "end")?;
     let due = parse_optional(item.due.as_deref(), "due")?;
@@ -1043,15 +1042,14 @@ fn required_range(input: &Input) -> Result<(i64, i64, &str), &'static str> {
     if to <= from || to - from > MAX_RANGE {
         return Err("range must be positive and at most 400 days");
     }
-    if let Some(sources) = &input.sources {
-        if sources.is_empty()
+    if let Some(sources) = &input.sources
+        && (sources.is_empty()
             || sources.len() > SOURCES.len() + 1
             || sources
                 .iter()
-                .any(|source| source != "personal" && !SOURCES.contains(&source.as_str()))
-        {
-            return Err("sources contain an unknown value");
-        }
+                .any(|source| source != "personal" && !SOURCES.contains(&source.as_str())))
+    {
+        return Err("sources contain an unknown value");
     }
     if let Some(query) = &input.query
         && (query.is_empty() || query.chars().count() > 100)

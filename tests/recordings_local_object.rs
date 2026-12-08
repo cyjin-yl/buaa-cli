@@ -30,7 +30,8 @@ impl Fixture {
             root,
         };
         let db = Connection::open(&fixture.catalog).unwrap();
-        db.execute_batch(include_str!("fixtures/life-catalog.sql")).unwrap();
+        db.execute_batch(include_str!("fixtures/life-catalog.sql"))
+            .unwrap();
         db.execute(
             "INSERT INTO asset(id, kind, bucket, object_key, sha256, bytes, ingested_at, privacy, metadata_json)
              VALUES('recording', 'video', 'synthetic', 'fixture/recording', ?1, ?2, '2024-01-01', 'private', '{}'),
@@ -83,12 +84,21 @@ fn run(args: &[&str], input: &Value) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
 fn success(output: Output) -> Value {
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -100,26 +110,43 @@ fn cli_verifies_a_supplied_asset_without_upgrading_search_provenance() {
     let report = success(run(&["recordings", "verify"], &request));
     assert_eq!(report["type"], "recording_local_object_verification");
     assert_eq!(report["network_access"], false);
-    assert_eq!(report["asset"], json!({"asset_id":"recording","bytes":body.len(),
+    assert_eq!(
+        report["asset"],
+        json!({"asset_id":"recording","bytes":body.len(),
         "sha256":format!("{:x}", Sha256::digest(&body)),
-        "hash_verification":"supplied_local_object_blob_verified","source_objects_fetched":false}));
+        "hash_verification":"supplied_local_object_blob_verified","source_objects_fetched":false})
+    );
     assert!(!report.to_string().contains(f.blob.to_str().unwrap()));
     request.as_object_mut().unwrap().remove("asset_id");
     request["bucket"] = json!("synthetic");
     request["object_key"] = json!("fixture/recording");
     assert_eq!(success(run(&["recordings", "verify"], &request)), report);
 
-    let search = success(run(&["recordings", "search"], &json!({"catalog":f.catalog,
-        "authorized":true,"query":"synthetic lecture"})));
-    assert_eq!(report["catalog_identity_binding"], search["catalog"]["identity_binding"]);
+    let search = success(run(
+        &["recordings", "search"],
+        &json!({"catalog":f.catalog,
+        "authorized":true,"query":"synthetic lecture"}),
+    ));
+    assert_eq!(
+        report["catalog_identity_binding"],
+        search["catalog"]["identity_binding"]
+    );
     assert_eq!(search["source_objects_fetched"], false);
-    assert_eq!(search["provenance"]["transcript"]["hash_verification"], "catalog_declared_not_blob_verified");
+    assert_eq!(
+        search["provenance"]["transcript"]["hash_verification"],
+        "catalog_declared_not_blob_verified"
+    );
 }
 
 #[test]
 fn cli_refuses_missing_wrong_length_and_wrong_digest() {
     let f = Fixture::new(b"abc");
-    f.reject(&f.root.join("missing"), "unavailable", 7, "could not be read");
+    f.reject(
+        &f.root.join("missing"),
+        "unavailable",
+        7,
+        "could not be read",
+    );
     fs::write(&f.blob, b"abcd").unwrap();
     f.reject(&f.blob, "invalid_input", 2, "byte length");
     fs::write(&f.blob, b"ABC").unwrap();

@@ -275,16 +275,16 @@ fn response_assessment(response: &Response, complete: bool) -> ChallengeAssessme
         }
         // UTF-8 prefix assessment must precede strict whole-document decoding:
         // a truncated trailing character cannot erase an observed challenge.
-        if let Ok(encoding) = html_encoding(response) {
-            if encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8") {
-                // No transcoding occurred: preserve transport authority so an
-                // absent charset cannot override an in-document declaration.
-                return assess_challenge_body(
-                    &response.bytes,
-                    response.content_type.as_deref(),
-                    complete && response.complete,
-                );
-            }
+        if let Ok(encoding) = html_encoding(response)
+            && (encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8"))
+        {
+            // No transcoding occurred: preserve transport authority so an
+            // absent charset cannot override an in-document declaration.
+            return assess_challenge_body(
+                &response.bytes,
+                response.content_type.as_deref(),
+                complete && response.complete,
+            );
         }
         match html(response) {
             Ok(source) => assess_challenge_body(
@@ -707,7 +707,12 @@ pub struct EnrolCommitRequest {
 /// `preview` would produce for the same intent, session reference and base,
 /// so a confirmed commit re-derives the digest it is confirming. The session
 /// reference is the caller's own opaque identity; it is not a credential.
-fn preview_fields_and_digest(intent: &Intent, token: Option<&str>, session: &str, base: &Url) -> Result<(BTreeMap<String, String>, String)> {
+fn preview_fields_and_digest(
+    intent: &Intent,
+    token: Option<&str>,
+    session: &str,
+    base: &Url,
+) -> Result<(BTreeMap<String, String>, String)> {
     if session.is_empty() || !secure_endpoint(base) {
         return Err("explicit session reference and HTTPS endpoint required".into());
     }
@@ -766,7 +771,9 @@ fn admit_enrol(
         )
     );
     if previous.contains(&key) && !reconfirm {
-        return Err("duplicate_enrol_commit: explicit reconfirmation required for duplicate commit".into());
+        return Err(
+            "duplicate_enrol_commit: explicit reconfirmation required for duplicate commit".into(),
+        );
     }
     Ok(key)
 }
@@ -792,7 +799,10 @@ pub fn commit_confirmed(req: &EnrolCommitRequest) -> Result<Value> {
     let (_, digest) =
         preview_fields_and_digest(&req.intent, req.token.as_deref(), session_ref, &base)?;
     if digest != req.confirmed_digest {
-        return Err("digest_mismatch: the typed intent no longer matches the confirmed preview digest".into());
+        return Err(
+            "digest_mismatch: the typed intent no longer matches the confirmed preview digest"
+                .into(),
+        );
     }
     let ledger: BTreeSet<String> = req.previous_ledger.iter().cloned().collect();
     let key = admit_enrol(&req.intent, &req.confirmed_digest, &ledger, req.reconfirm)?;
@@ -1010,13 +1020,15 @@ where
 {
     match c.application {
         Application::Yjsxk => dispatch_yjsxk(c, online, selected),
-        Application::Ieas => Ok(if c.authorized.is_some() || c.xnxqdm.is_some() || c.cas.is_some() {
-            blocked(
-                "authorized/xnxqdm/cas are yjsxk-only; mixed provider fields rejected before I/O",
-            )
-        } else {
-            dispatch_ieas(c, online)
-        }),
+        Application::Ieas => Ok(
+            if c.authorized.is_some() || c.xnxqdm.is_some() || c.cas.is_some() {
+                blocked(
+                    "authorized/xnxqdm/cas are yjsxk-only; mixed provider fields rejected before I/O",
+                )
+            } else {
+                dispatch_ieas(c, online)
+            },
+        ),
     }
 }
 
@@ -1045,11 +1057,17 @@ where
         ));
     }
     if c.authorized != Some(true) {
-        return Ok(blocked("yjsxk selected read requires explicit authorized:true"));
+        return Ok(blocked(
+            "yjsxk selected read requires explicit authorized:true",
+        ));
     }
     let term = match c.xnxqdm.as_deref() {
         Some(term) if term.len() == 5 && term.bytes().all(|byte| byte.is_ascii_digit()) => term,
-        _ => return Ok(blocked("yjsxk selected read requires exact five-digit xnxqdm")),
+        _ => {
+            return Ok(blocked(
+                "yjsxk selected read requires exact five-digit xnxqdm",
+            ));
+        }
     };
     if c.session_cookie.is_some() && c.cas.is_some() {
         return Ok(blocked(
@@ -1067,7 +1085,7 @@ where
             false => {
                 return Ok(blocked(
                     "yjsxk selected read requires strict protected-stdin session_cookie syntax",
-                ))
+                ));
             }
         },
         (None, Some(cas)) => {
@@ -1081,7 +1099,7 @@ where
         _ => {
             return Ok(blocked(
                 "yjsxk selected read requires protected-stdin session_cookie or cas credentials",
-            ))
+            ));
         }
     };
     Ok(selected(cookie, term))
@@ -1094,7 +1112,11 @@ where
 fn yjsxk_cas_session(
     cas: &CasCredentials,
 ) -> Result<
-    (crate::recordings::session::ServiceSession, Zeroizing<String>, Option<SystemTime>),
+    (
+        crate::recordings::session::ServiceSession,
+        Zeroizing<String>,
+        Option<SystemTime>,
+    ),
     crate::net::Error,
 > {
     use crate::recordings::session::{self as auth, CasService, SsoCredentials};
@@ -1105,7 +1127,7 @@ fn yjsxk_cas_session(
         )
     };
     let credentials = SsoCredentials::new(&cas.username, &cas.password)?;
-    if *cas.intent != format!("LOGIN {} enrol yjsxk", &*cas.username) {
+    if *cas.intent != format!("LOGIN {} enrol yjsxk", *cas.username) {
         return Err(invalid());
     }
     let client = auth::http_client()?;
@@ -1114,41 +1136,41 @@ fn yjsxk_cas_session(
     })?;
     let mut lease =
         crate::net::acquire_kind(&governor, crate::governor::RequestKind::Authentication)?;
-    let session = match auth::authenticate_service(&mut lease, &client, CasService::Yjsxk, credentials)
-    {
-        Ok(session) => session,
-        Err(failure) => {
-            use crate::governor::Outcome;
-            if matches!(
-                failure.code,
-                "governor_error" | "governor_denied" | "governor_unavailable"
-            ) {
-                // Persistence failure after a send is not a local refusal:
-                // drop without finishing and retain the pending outcome.
+    let session =
+        match auth::authenticate_service(&mut lease, &client, CasService::Yjsxk, credentials) {
+            Ok(session) => session,
+            Err(failure) => {
+                use crate::governor::Outcome;
+                if matches!(
+                    failure.code,
+                    "governor_error" | "governor_denied" | "governor_unavailable"
+                ) {
+                    // Persistence failure after a send is not a local refusal:
+                    // drop without finishing and retain the pending outcome.
+                    return Err(failure);
+                }
+                let settled = match failure.code {
+                    "auth_latched" => lease.finish(Outcome::CredentialRejected),
+                    "challenge_requires_human" => lease.finish(Outcome::CaptchaRequired),
+                    "relying_party_error" => lease.finish(Outcome::Http {
+                        status: 500,
+                        retry_after: None,
+                        challenge: false,
+                        network_failure: false,
+                    }),
+                    "handoff_contract_mismatch" => lease.finish_without_request(),
+                    "network_error" | "body_limit" => lease.finish(Outcome::NetworkFailure),
+                    _ => lease.finish_without_request(),
+                };
+                settled.map_err(|_| {
+                    crate::net::Error::new(
+                        "governor_error",
+                        "cannot settle the yjsxk authentication attempt",
+                    )
+                })?;
                 return Err(failure);
             }
-            let settled = match failure.code {
-                "auth_latched" => lease.finish(Outcome::CredentialRejected),
-                "challenge_requires_human" => lease.finish(Outcome::CaptchaRequired),
-                "relying_party_error" => lease.finish(Outcome::Http {
-                    status: 500,
-                    retry_after: None,
-                    challenge: false,
-                    network_failure: false,
-                }),
-                "handoff_contract_mismatch" => lease.finish_without_request(),
-                "network_error" | "body_limit" => lease.finish(Outcome::NetworkFailure),
-                _ => lease.finish_without_request(),
-            };
-            settled.map_err(|_| {
-                crate::net::Error::new(
-                    "governor_error",
-                    "cannot settle the yjsxk authentication attempt",
-                )
-            })?;
-            return Err(failure);
-        }
-    };
+        };
     // The selected read runs under its own separate lease, so this
     // authentication lease closes here without a further request.
     lease.finish_without_request().map_err(|_| {
@@ -1174,7 +1196,9 @@ fn dispatch_ieas(c: Command, online: bool) -> Value {
     if matches!(c.operation.as_str(), "preview" | "drop_preview" | "commit")
         && c.session_cookie.is_some()
     {
-        return blocked("offline IEAS intent operations require a session reference; session_cookie is not accepted");
+        return blocked(
+            "offline IEAS intent operations require a session reference; session_cookie is not accepted",
+        );
     }
     match c.operation.as_str() {
         "preview" | "drop_preview" => match command_preview(&c) {
@@ -1197,7 +1221,10 @@ fn dispatch_ieas(c: Command, online: bool) -> Value {
                 token: c.token.clone(),
                 base: c.base.clone(),
                 session_ref: Some(Zeroizing::new(session_ref)),
-                reconfirm: c.reconfirmation.as_deref().is_some_and(|value| !value.trim().is_empty()),
+                reconfirm: c
+                    .reconfirmation
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()),
                 previous_ledger: c.previous_ledger.clone(),
             };
             match commit_confirmed(&req) {
@@ -1769,7 +1796,7 @@ mod tests {
             let mut enrol = Enrol::new(&mut session, &governor, &db, base.as_str()).unwrap();
             assert_eq!(enrol.probe()["kind"], "unsupported");
             assert_eq!(enrol.session.calls, 1);
-            assert_eq!(governor.status().unwrap().safety_latched, false);
+            assert!(!governor.status().unwrap().safety_latched);
             drop(enrol);
             drop(governor);
             std::fs::remove_dir_all(path).unwrap();
@@ -1839,7 +1866,7 @@ mod tests {
             assert_eq!(enrol.session.calls, 1);
             let state = governor.status().unwrap();
             assert!(state.cooldown_wait.as_secs() > 3500);
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             assert_eq!(state.consecutive_network_failures, 1);
             drop(enrol);
             drop(governor);
@@ -2005,7 +2032,7 @@ mod tests {
             .unwrap();
             let value = enrol.probe();
             assert_eq!(value["kind"], "unsupported");
-            assert_eq!(governor.status().unwrap().safety_latched, false);
+            assert!(!governor.status().unwrap().safety_latched);
             assert_eq!(enrol.session.calls, 1);
             drop(enrol);
             drop(governor);
@@ -2207,7 +2234,9 @@ mod tests {
         }
     }
     fn digest_of(intent: &Intent, token: Option<&str>, session_ref: &str, base: &Url) -> String {
-        preview_fields_and_digest(intent, token, session_ref, base).unwrap().1
+        preview_fields_and_digest(intent, token, session_ref, base)
+            .unwrap()
+            .1
     }
     #[test]
     fn confirmed_commit_admits_a_matching_digest() {
@@ -2266,7 +2295,10 @@ mod tests {
             reconfirm: false,
             previous_ledger: vec![],
         };
-        let key = commit_confirmed(&first).unwrap()["idempotency_key"].as_str().unwrap().to_owned();
+        let key = commit_confirmed(&first).unwrap()["idempotency_key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         // A repeat with the key in the ledger refuses without reconfirmation.
         let repeat = EnrolCommitRequest {
             intent: intent.clone(),
@@ -2277,7 +2309,11 @@ mod tests {
             reconfirm: false,
             previous_ledger: vec![key.clone()],
         };
-        assert!(commit_confirmed(&repeat).unwrap_err().starts_with("duplicate_enrol_commit"));
+        assert!(
+            commit_confirmed(&repeat)
+                .unwrap_err()
+                .starts_with("duplicate_enrol_commit")
+        );
         // The same repeat with reconfirmation admitted reuses the same key.
         let reconfirmed = EnrolCommitRequest {
             intent: intent.clone(),
@@ -2314,9 +2350,24 @@ mod tests {
         // The schema declares the commit operation, the ledger input and the
         // admitted result.
         let schema = schema();
-        assert!(schema["operations"].as_array().unwrap().iter().any(|o| o == "commit"));
-        assert_eq!(schema["input"]["properties"]["previous_ledger"]["type"], "array");
-        assert!(schema["command_output"]["properties"]["result"]["enum"].as_array().unwrap().iter().any(|r| r == "enrol_commit_admitted"));
+        assert!(
+            schema["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o == "commit")
+        );
+        assert_eq!(
+            schema["input"]["properties"]["previous_ledger"]["type"],
+            "array"
+        );
+        assert!(
+            schema["command_output"]["properties"]["result"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "enrol_commit_admitted")
+        );
         let _ = base;
     }
 

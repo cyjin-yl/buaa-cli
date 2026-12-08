@@ -700,10 +700,7 @@ fn student_context_present(bytes: &[u8]) -> Result<bool, Error> {
     de.end()
         .map_err(|_| error("upstream_parse", "session context has trailing content"))?;
     let Some(rows) = value.0.get("data").and_then(Value::as_array) else {
-        return Err(error(
-            "upstream_parse",
-            "session context has no data array",
-        ));
+        return Err(error("upstream_parse", "session context has no data array"));
     };
     for row in rows {
         let Some(row) = row.as_object() else {
@@ -1349,15 +1346,9 @@ pub(crate) fn admit_read_body(
             bytes,
             "credential_echo",
         )
-    } else if screening.body_unreviewed {
-        withheld(
-            output_type,
-            status,
-            safe_content_type,
-            bytes,
-            "response_safety_unreviewed",
-        )
-    } else if assessment == crate::html::ChallengeAssessment::Unreviewed && !challenge {
+    } else if screening.body_unreviewed
+        || (assessment == crate::html::ChallengeAssessment::Unreviewed && !challenge)
+    {
         withheld(
             output_type,
             status,
@@ -1409,7 +1400,8 @@ pub(crate) fn admit_read_body(
                     output["http_status"] = json!(status);
                     if output.get("raw_response_base64").is_none() {
                         output["raw_response_base64"] = json!(STANDARD.encode(bytes));
-                        output["raw_response_sha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
+                        output["raw_response_sha256"] =
+                            json!(format!("{:x}", Sha256::digest(bytes)));
                         output["body_byte_length"] = json!(bytes.len());
                     }
                 }
@@ -2391,10 +2383,10 @@ pub(crate) fn session_with_network(
     if !input.read.enabled {
         return Ok(with_provenance(json!({"result": "disabled"}), false));
     }
-    if let Some(term) = input.read.term() {
-        if !valid_term_code(term) {
-            return Err(session_invalid());
-        }
+    if let Some(term) = input.read.term()
+        && !valid_term_code(term)
+    {
+        return Err(session_invalid());
     }
     if !input.authorized {
         return Err(error(
@@ -2403,7 +2395,7 @@ pub(crate) fn session_with_network(
         ));
     }
     let credentials = SsoCredentials::new(&input.username, &input.password)?;
-    if *input.intent != format!("LOGIN {} timetable", &*input.username) {
+    if *input.intent != format!("LOGIN {} timetable", *input.username) {
         return Err(session_invalid());
     }
     if !online {
@@ -2758,7 +2750,9 @@ pub(crate) fn session_with_network(
                     || !issued.complete,
             },
             |body| match &input.read.operation {
-                ReadOperation::Xskb { xnxqdm } => crate::timetable_pg::parse_timetable(body, xnxqdm),
+                ReadOperation::Xskb { xnxqdm } => {
+                    crate::timetable_pg::parse_timetable(body, xnxqdm)
+                }
                 ReadOperation::Terms => crate::timetable_pg::parse_terms(body),
             },
         );
@@ -3293,9 +3287,15 @@ mod session_tests {
         // Password and cookie material alongside the identity stay refused.
         let p = input.password.as_str();
         for body in [
-            format!("<html><body><span>{u}</span><script>var stale=\"{p}\";</script></body></html>"),
-            format!("<html><body><span>{u}</span><script>var sid=\"synthetic-cookie\";</script></body></html>"),
-            format!("<html><body><span>{u}</span><script>var sid=\"synthetic-rotated\";</script></body></html>"),
+            format!(
+                "<html><body><span>{u}</span><script>var stale=\"{p}\";</script></body></html>"
+            ),
+            format!(
+                "<html><body><span>{u}</span><script>var sid=\"synthetic-cookie\";</script></body></html>"
+            ),
+            format!(
+                "<html><body><span>{u}</span><script>var sid=\"synthetic-rotated\";</script></body></html>"
+            ),
             format!(
                 "<html><body><span>{u}</span><script>var t=\"{}\";</script></body></html>",
                 STANDARD.encode("GS_SESSIONID=synthetic-cookie")
@@ -3845,7 +3845,7 @@ mod session_tests {
                 body_unreviewed: screening == BodyScreening::Unreviewable,
                 ..ReadScreening::default()
             },
-            |body| crate::timetable_pg::parse_terms(body),
+            crate::timetable_pg::parse_terms,
         )
     }
 
@@ -4408,7 +4408,9 @@ mod session_tests {
         for term in ["20261", "20253", "00001"] {
             assert!(valid_term_code(term), "{term}");
         }
-        for term in ["2026", "202612", "202611", "2026x", "20261 ", "", "2026１", "00000", "20260", "20264"] {
+        for term in [
+            "2026", "202612", "202611", "2026x", "20261 ", "", "2026１", "00000", "20260", "20264",
+        ] {
             assert!(!valid_term_code(term), "{term}");
         }
         // Only the parser-admitted shape reaches the online gate; other

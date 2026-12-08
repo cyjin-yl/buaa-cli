@@ -1,8 +1,7 @@
 //! Directory-bound Transportation Science and Engineering college notices.
 use super::{
-    ArticleDocument, ListQuery, MAX_TEXT, advertised_page_url_document,
-    article_category_from_url, article_output, article_paragraphs, bind_college_board,
-    college_directory_attribution,
+    ArticleDocument, ListQuery, MAX_TEXT, advertised_page_url_document, article_category_from_url,
+    article_output, article_paragraphs, bind_college_board, college_directory_attribution,
     college_html, declared_jsp_attachment_hints, describe_college_surface, element_text,
     entry_in_scope, failed_contract, inert_element, invalid_article, invalid_list,
     parse_chinese_publication_date, parse_iso_date, parse_notice_list, retrieval, unavailable,
@@ -369,10 +368,7 @@ mod tests {
         Response {
             url: TRANSPORTATION_NOTICES_URL.into(),
             status: 200,
-            headers: BTreeMap::from([(
-                String::from("content-type"),
-                String::from(content_type),
-            )]),
+            headers: BTreeMap::from([(String::from("content-type"), String::from(content_type))]),
             sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
             body: body.as_bytes().to_vec(),
             fetched_at_unix_ms: 1,

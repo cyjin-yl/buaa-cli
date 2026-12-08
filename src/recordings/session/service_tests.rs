@@ -1682,11 +1682,41 @@ fn iclass_flow_consumes_the_8346_login_name_sink_without_requesting_it() {
     let sink = "https://iclass.buaa.edu.cn:8346/?loginName=synthetic-student";
     let harness = CasHarness::with_iclass_responders(
         sso_responder(CasService::Iclass, sink, &[]),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
     );
     let (_guard, governor) = service_test_governor("iclass-flow");
     let mut lease = governor
@@ -1694,12 +1724,7 @@ fn iclass_flow_consumes_the_8346_login_name_sink_without_requesting_it() {
         .expect("authentication lease");
     let credentials =
         SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
-    let result = authenticate_service(
-        &mut lease,
-        &harness.client,
-        CasService::Iclass,
-        credentials,
-    );
+    let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
     finish_lease(lease, result.as_ref().err());
     let mut session = result.expect("iClass CAS flow");
 
@@ -1713,7 +1738,9 @@ fn iclass_flow_consumes_the_8346_login_name_sink_without_requesting_it() {
     assert!(harness.app.observed().is_empty());
     assert!(harness.booking.observed().is_empty());
 
-    let login_name = session.take_service_credential().expect("terminal loginName");
+    let login_name = session
+        .take_service_credential()
+        .expect("terminal loginName");
     assert_eq!(login_name.as_str(), SESSION_USERNAME);
     assert!(session.take_service_credential().is_err());
 }
@@ -1725,11 +1752,41 @@ fn iclass_flow_without_login_name_is_a_handoff_contract_mismatch() {
     let sink = "https://iclass.buaa.edu.cn:8346/";
     let harness = CasHarness::with_iclass_responders(
         sso_responder(CasService::Iclass, sink, &[]),
-        |_| http_response("200 OK", &[("Content-Type", "text/html")], "<html><body>app</body></html>"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("200 OK", &[("Content-Type", "text/html")], "<html><body>app</body></html>"),
+        |_| {
+            http_response(
+                "200 OK",
+                &[("Content-Type", "text/html")],
+                "<html><body>app</body></html>",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "200 OK",
+                &[("Content-Type", "text/html")],
+                "<html><body>app</body></html>",
+            )
+        },
     );
     let (_guard, governor) = service_test_governor("iclass-mismatch");
     let mut lease = governor
@@ -1737,12 +1794,7 @@ fn iclass_flow_without_login_name_is_a_handoff_contract_mismatch() {
         .expect("authentication lease");
     let credentials =
         SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
-    let result = authenticate_service(
-        &mut lease,
-        &harness.client,
-        CasService::Iclass,
-        credentials,
-    );
+    let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("a missing loginName must not authenticate"),
@@ -1759,11 +1811,41 @@ fn iclass_login_name_on_another_application_port_is_refused_before_any_fetch() {
     let sink = "https://iclass.buaa.edu.cn:8347/?loginName=synthetic-student";
     let harness = CasHarness::with_iclass_responders(
         sso_responder(CasService::Iclass, sink, &[]),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("200 OK", &[("Content-Type", "text/html")], "<html><body>api</body></html>"),
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "200 OK",
+                &[("Content-Type", "text/html")],
+                "<html><body>api</body></html>",
+            )
+        },
     );
     let (_guard, governor) = service_test_governor("iclass-other-port");
     let mut lease = governor
@@ -1771,12 +1853,7 @@ fn iclass_login_name_on_another_application_port_is_refused_before_any_fetch() {
         .expect("authentication lease");
     let credentials =
         SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
-    let result = authenticate_service(
-        &mut lease,
-        &harness.client,
-        CasService::Iclass,
-        credentials,
-    );
+    let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("a loginName handoff outside 8346 must not authenticate"),
@@ -1853,9 +1930,10 @@ fn iclass_ticket_callback_follow_sequences() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
-        let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
+        let result =
+            authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
         finish_lease(lease, result.as_ref().err());
         let mut session = match result {
             Ok(session) => session,
@@ -1881,7 +1959,10 @@ fn iclass_ticket_callback_follow_sequences() {
             "the host-only sign-on cookie must never reach the app port"
         );
         assert_eq!(
-            session.take_service_credential().expect("terminal loginName").as_str(),
+            session
+                .take_service_credential()
+                .expect("terminal loginName")
+                .as_str(),
             SESSION_USERNAME
         );
         assert!(session.take_service_credential().is_err());
@@ -1910,9 +1991,10 @@ fn iclass_ticket_callback_follow_sequences() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
-        let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
+        let result =
+            authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("a 200 callback without loginName must not authenticate"),
@@ -1944,9 +2026,10 @@ fn iclass_ticket_callback_follow_sequences() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
-        let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
+        let result =
+            authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("a second bare 8346 hop must not authenticate"),
@@ -1982,9 +2065,10 @@ fn iclass_ticket_callback_follow_sequences() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
-        let result = authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
+        let result =
+            authenticate_service(&mut lease, &harness.client, CasService::Iclass, credentials);
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("a foreign redirect must not authenticate"),
@@ -2007,7 +2091,8 @@ fn iclass_callback_route_label_carries_no_credential() {
 /// The scoped session cookie the shuttle relying party issues for the one
 /// ticket-page read that follows the CAS handoff.
 const SHUTTLE_APP_COOKIE: &str = "shuttle_session=synthetic-shuttle-session";
-const SHUTTLE_LANDING_HTTP: &str = "http://zhihuixiaoche.buaa.edu.cn/wechat/CASLogin?ticket=ST-synthetic-shuttle";
+const SHUTTLE_LANDING_HTTP: &str =
+    "http://zhihuixiaoche.buaa.edu.cn/wechat/CASLogin?ticket=ST-synthetic-shuttle";
 
 /// Serve the reviewed shuttle landing: a nonempty HTML document on the
 /// relying-party host issuing one usable scoped cookie.
@@ -2031,9 +2116,27 @@ fn shuttle_responder() -> impl Fn(&ObservedRequest) -> Vec<u8> + Send + 'static 
 fn shuttle_flow_upgrades_the_declared_callback_and_leaves_a_scoped_cookie() {
     let harness = CasHarness::with_shuttle_responders(
         sso_responder(CasService::Shuttle, SHUTTLE_LANDING_HTTP, &[]),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-        |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
+        |_| {
+            http_response(
+                "404 Not Found",
+                &[("Content-Type", "text/plain")],
+                "unexpected",
+            )
+        },
         shuttle_responder(),
     );
     let (_guard, governor) = service_test_governor("shuttle-flow");
@@ -2097,7 +2200,9 @@ fn shuttle_flow_upgrades_the_declared_callback_and_leaves_a_scoped_cookie() {
     );
     assert!(
         session
-            .cookie_header(&url("http://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage"))
+            .cookie_header(&url(
+                "http://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage"
+            ))
             .is_err(),
         "the scoped cookie view never admits a plaintext URL"
     );
@@ -2118,17 +2223,35 @@ fn shuttle_flow_refuses_a_plaintext_landing_that_was_not_upgraded() {
     ] {
         let harness = CasHarness::with_shuttle_responders(
             sso_responder(CasService::Shuttle, landing, &[]),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
             shuttle_responder(),
         );
         let (_guard, governor) = service_test_governor("shuttle-downgrade");
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
         let result = authenticate_service(
             &mut lease,
             &harness.client,
@@ -2136,7 +2259,10 @@ fn shuttle_flow_refuses_a_plaintext_landing_that_was_not_upgraded() {
             credentials,
         );
         finish_lease(lease, result.as_ref().err());
-        assert!(result.is_err(), "{landing}: a non-upgraded plaintext hop refused");
+        assert!(
+            result.is_err(),
+            "{landing}: a non-upgraded plaintext hop refused"
+        );
         assert!(
             harness.shuttle.observed().is_empty(),
             "{landing}: no plaintext request was ever sent"
@@ -2152,7 +2278,13 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
     for (name, status, content_type, body, cookies) in [
         ("non-200", "302 Found", "text/html", "", no_cookies),
         ("empty-body", "200 OK", "text/html", "   ", no_cookies),
-        ("non-html", "200 OK", "application/json", r#"{"ok":true}"#, no_cookies),
+        (
+            "non-html",
+            "200 OK",
+            "application/json",
+            r#"{"ok":true}"#,
+            no_cookies,
+        ),
         (
             "no-cookie",
             "200 OK",
@@ -2175,9 +2307,27 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
         let status = status.to_owned();
         let harness = CasHarness::with_shuttle_responders(
             sso_responder(CasService::Shuttle, SHUTTLE_LANDING_HTTP, &[]),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
             move |_| {
                 let headers: Vec<(&str, &str)> = headers_owned
                     .iter()
@@ -2190,8 +2340,8 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
         let result = authenticate_service(
             &mut lease,
             &harness.client,
@@ -2221,9 +2371,27 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
         let cookie = cookie.to_owned();
         let harness = CasHarness::with_shuttle_responders(
             sso_responder(CasService::Shuttle, SHUTTLE_LANDING_HTTP, &[]),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
-            |_| http_response("404 Not Found", &[("Content-Type", "text/plain")], "unexpected"),
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
+            |_| {
+                http_response(
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    "unexpected",
+                )
+            },
             move |_| {
                 http_response(
                     "200 OK",
@@ -2239,8 +2407,8 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
         let mut lease = governor
             .try_acquire(RequestKind::Authentication)
             .expect("authentication lease");
-        let credentials = SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD)
-            .expect("synthetic credentials");
+        let credentials =
+            SsoCredentials::new(SESSION_USERNAME, SESSION_PASSWORD).expect("synthetic credentials");
         let result = authenticate_service(
             &mut lease,
             &harness.client,
@@ -2248,7 +2416,10 @@ fn shuttle_flow_requires_a_confirmed_html_landing_and_scoped_cookie() {
             credentials,
         );
         finish_lease(lease, result.as_ref().err());
-        assert!(result.is_err(), "{name}: no usable scoped cookie, no session");
+        assert!(
+            result.is_err(),
+            "{name}: no usable scoped cookie, no session"
+        );
     }
 }
 
@@ -2263,10 +2434,7 @@ fn shuttle_absorb_and_scoped_view_stay_on_the_reviewed_host() {
     // The scoped view serves the ticket page read and nothing else.
     let probe = url("https://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage");
     let (cookie, _expiry) = session.cookie_header(&probe).expect("scoped cookie");
-    assert_eq!(
-        cookie.expect("cookie present").as_str(),
-        SHUTTLE_APP_COOKIE
-    );
+    assert_eq!(cookie.expect("cookie present").as_str(), SHUTTLE_APP_COOKIE);
     for host in [
         "https://sso.buaa.edu.cn/login",
         "https://app.buaa.edu.cn/",
@@ -2283,10 +2451,8 @@ fn shuttle_absorb_and_scoped_view_stay_on_the_reviewed_host() {
     let mut headers = HeaderMap::new();
     headers.append(
         SET_COOKIE,
-        HeaderValue::from_str(
-            "shuttle_read=synthetic-read-cookie; Path=/wechat; Secure; HttpOnly",
-        )
-        .expect("header value"),
+        HeaderValue::from_str("shuttle_read=synthetic-read-cookie; Path=/wechat; Secure; HttpOnly")
+            .expect("header value"),
     );
     session
         .absorb_shuttle_headers(&probe, &headers)
@@ -2300,7 +2466,9 @@ fn shuttle_absorb_and_scoped_view_stay_on_the_reviewed_host() {
         "https://zhihuixiaoche.buaa.edu.cn/wechat/ticketInfoPage#fragment",
     ] {
         assert!(
-            session.absorb_shuttle_headers(&url(candidate), &headers).is_err(),
+            session
+                .absorb_shuttle_headers(&url(candidate), &headers)
+                .is_err(),
             "{candidate}"
         );
     }
@@ -2324,9 +2492,7 @@ fn shuttle_absorb_and_scoped_view_stay_on_the_reviewed_host() {
     ] {
         let mut foreign = ServiceSession::test_session_with_cookies(service, origin, &[]);
         assert!(
-            foreign
-                .absorb_shuttle_headers(&probe, &headers)
-                .is_err(),
+            foreign.absorb_shuttle_headers(&probe, &headers).is_err(),
             "a non-shuttle session never admits shuttle headers"
         );
     }
@@ -2518,22 +2684,15 @@ fn run_library_business_read_with_response(
                 if challenge_header {
                     headers.push(("CF-Mitigated", "challenge"));
                 }
-                headers.extend(
-                    cookies
-                        .iter()
-                        .map(|cookie| ("Set-Cookie", cookie.as_str())),
-                );
+                headers.extend(cookies.iter().map(|cookie| ("Set-Cookie", cookie.as_str())));
                 http_response("200 OK", &headers, &body)
             } else {
                 library(request)
             }
         },
     );
-    let (result, factory_used) = run_session(
-        &harness,
-        &session_input("library", library_read()),
-        name,
-    );
+    let (result, factory_used) =
+        run_session(&harness, &session_input("library", library_read()), name);
     assert!(factory_used, "{name}: the strict-TLS client was injected");
     let output = result.expect("the issued-cookie business read still settles");
     assert_eq!(output["source"], "network", "{name}");
@@ -2687,11 +2846,9 @@ fn smart_session_exams_logs_in_once_and_projects_the_real_exam_rows() {
                     ],
                     "<html><body>relying party landing</body></html>",
                 ),
-                "/jwapp/sys/homeapp/api/home/student/exams.do" => http_response(
-                    "200 OK",
-                    &[("Content-Type", "application/json")],
-                    exams,
-                ),
+                "/jwapp/sys/homeapp/api/home/student/exams.do" => {
+                    http_response("200 OK", &[("Content-Type", "application/json")], exams)
+                }
                 _ => http_response(
                     "404 Not Found",
                     &[("Content-Type", "text/plain")],
@@ -2756,10 +2913,16 @@ fn smart_session_exams_logs_in_once_and_projects_the_real_exam_rows() {
         "/jwapp/sys/homeapp/api/home/student/exams.do"
     );
     let query = query_map(&target);
-    assert_eq!(query.get("termCode").map(String::as_str), Some("2026-2027-1"));
+    assert_eq!(
+        query.get("termCode").map(String::as_str),
+        Some("2026-2027-1")
+    );
     assert_eq!(query.len(), 1, "only the reviewed query field");
     let cookie = read.header("cookie").unwrap_or("");
-    assert!(cookie.contains("byxt_sid=synthetic-byxt-session"), "{cookie}");
+    assert!(
+        cookie.contains("byxt_sid=synthetic-byxt-session"),
+        "{cookie}"
+    );
     assert!(!cookie.contains("CASTGC"), "{cookie}");
     assert_eq!(
         read.header("referer"),
@@ -2842,11 +3005,9 @@ fn smart_session_exams_withholds_a_response_that_echoes_the_operator_username() 
                         ],
                         "<html><body>relying party landing</body></html>",
                     ),
-                    "/jwapp/sys/homeapp/api/home/student/exams.do" => http_response(
-                        "200 OK",
-                        &[("Content-Type", "application/json")],
-                        &exams,
-                    ),
+                    "/jwapp/sys/homeapp/api/home/student/exams.do" => {
+                        http_response("200 OK", &[("Content-Type", "application/json")], &exams)
+                    }
                     _ => http_response(
                         "404 Not Found",
                         &[("Content-Type", "text/plain")],
@@ -3059,9 +3220,7 @@ fn service_session_classifies_sso_401_as_credential_rejection() {
                 original(request)
             }
         },
-        |_| {
-            panic!("a rejected sign-on must not reach the relying party")
-        },
+        |_| panic!("a rejected sign-on must not reach the relying party"),
         |_| panic!("a Smart rejection must not reach Library"),
     );
     let (result, _) = run_session(
@@ -3237,9 +3396,15 @@ fn smart_session_never_replays_or_downgrades_a_credential_preserving_redirect() 
                     "https://booking.lib.buaa.edu.cn/v4/login/cas#cas=ST-terminal-synthetic",
                     library_read(),
                 ),
-                CasService::Classroom | CasService::Ihome | CasService::Byxt
-                | CasService::Gsmis | CasService::Boya | CasService::Shuttle
-                | CasService::Evaluation | CasService::Iclass | CasService::Yjsxk
+                CasService::Classroom
+                | CasService::Ihome
+                | CasService::Byxt
+                | CasService::Gsmis
+                | CasService::Boya
+                | CasService::Shuttle
+                | CasService::Evaluation
+                | CasService::Iclass
+                | CasService::Yjsxk
                 | CasService::Judge
                 | CasService::Finance => unreachable!(),
             };
@@ -3529,20 +3694,11 @@ fn smart_session_issued_business_encoded_pair_echo_is_withheld() {
     use base64::Engine as _;
     for (name, cookie, pair) in [
         ("unquoted", "sid=abc; Path=/; Secure", "sid=abc"),
-        (
-            "quoted-raw",
-            "sid=\"abc\"; Path=/; Secure",
-            "sid=\"abc\"",
-        ),
-        (
-            "quoted-canonical",
-            "sid=\"abc\"; Path=/; Secure",
-            "sid=abc",
-        ),
+        ("quoted-raw", "sid=\"abc\"; Path=/; Secure", "sid=\"abc\""),
+        ("quoted-canonical", "sid=\"abc\"; Path=/; Secure", "sid=abc"),
     ] {
         let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
-        let body = json!({"code":1,"data":{"list":[{"id":"ordinary","name":encoded}]}})
-            .to_string();
+        let body = json!({"code":1,"data":{"list":[{"id":"ordinary","name":encoded}]}}).to_string();
         let output = run_library_business_read_with_issued_cookies(
             &format!("issued-encoded-pair-{name}"),
             &[cookie],
@@ -3585,7 +3741,8 @@ fn smart_session_issued_business_numeric_echo_is_withheld() {
 
 #[test]
 fn smart_session_issued_business_safe_controls_remain_admitted() {
-    let ordinary_body = r#"{"code":1,"data":{"list":[{"id":"ordinary","name":"ordinary cookie content"}]}}"#;
+    let ordinary_body =
+        r#"{"code":1,"data":{"list":[{"id":"ordinary","name":"ordinary cookie content"}]}}"#;
     let ordinary = run_library_business_read_with_issued_cookies(
         "issued-ordinary-content",
         &["sid=ordinary-private; Path=/; Secure"],
@@ -3599,7 +3756,10 @@ fn smart_session_issued_business_safe_controls_remain_admitted() {
     // echo and must not make ordinary content sensitive.
     let empty = run_library_business_read_with_issued_cookies(
         "issued-empty-values",
-        &["empty=; Path=/; Max-Age=0", "quoted=\"\"; Path=/; Max-Age=0"],
+        &[
+            "empty=; Path=/; Max-Age=0",
+            "quoted=\"\"; Path=/; Max-Age=0",
+        ],
         "application/json",
         r#"{"code":1,"data":{"list":[{"id":"empty-safe","name":""}]}}"#,
     );
@@ -3638,9 +3798,7 @@ fn smart_session_projects_large_json_document_labeled_text_html() {
     // The HTML challenge budget is 1 MiB; the body must exceed it while
     // remaining valid JSON that the library premises envelope can project.
     let padding = "x".repeat(1048577);
-    let body = format!(
-        r#"{{"code":1,"data":{{"list":[{{"id":"large","name":"{padding}"}}]}}}}"#
-    );
+    let body = format!(r#"{{"code":1,"data":{{"list":[{{"id":"large","name":"{padding}"}}]}}}}"#);
     assert!(body.len() > 1048576, "body must exceed the HTML budget");
     let output = run_library_business_read_with_issued_cookies(
         "issued-large-json-html-mime",
@@ -3661,7 +3819,8 @@ fn smart_session_projects_large_json_document_labeled_text_html() {
 /// HTML parser from misclassifying embedded markup as a challenge.
 #[test]
 fn smart_session_projects_json_containing_captcha_input_markup() {
-    let body = r#"{"code":1,"data":{"list":[{"id":"markup","name":"<input name=captcha type=hidden>"}]}}"#;
+    let body =
+        r#"{"code":1,"data":{"list":[{"id":"markup","name":"<input name=captcha type=hidden>"}]}}"#;
     let output = run_library_business_read_with_issued_cookies(
         "issued-json-with-captcha-markup",
         &["sid=ordinary-private; Path=/; Secure"],
@@ -3805,8 +3964,7 @@ fn smart_session_local_refusals_never_consult_the_network_factory() {
     }
     // Input-schema violations report the input contract itself.
     let mut exams_caller_cookie = base.clone();
-    exams_caller_cookie["read"] =
-        json!({"service": "exams", "enabled": true,
+    exams_caller_cookie["read"] = json!({"service": "exams", "enabled": true,
             "term_code": "2026-2027-1", "cookie": "synthetic-caller-cookie=9f4e"});
     for (name, payload) in [
         ("unknown-field", extra_field.to_string()),

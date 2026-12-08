@@ -294,7 +294,10 @@ fn settle(lease: RequestLease<'_>, failure: &Error) -> Result<(), Error> {
 /// fetched, and no response body is exported.
 pub fn session(input_text: &str, online: bool) -> Result<Value, Error> {
     if input_text.len() > 32 * 1024 {
-        return Err(session_error("invalid_input", "finance session input is invalid"));
+        return Err(session_error(
+            "invalid_input",
+            "finance session input is invalid",
+        ));
     }
     let mut deserializer = serde_json::Deserializer::from_str(input_text);
     let input: SessionInput = serde::Deserialize::deserialize(&mut deserializer)
@@ -310,7 +313,10 @@ pub fn session(input_text: &str, online: bool) -> Result<Value, Error> {
     }
     let credentials = SsoCredentials::new(&input.username, &input.password)?;
     if input.intent != format!("LOGIN {} finance", input.username) {
-        return Err(session_error("invalid_input", "finance session input is invalid"));
+        return Err(session_error(
+            "invalid_input",
+            "finance session input is invalid",
+        ));
     }
     if !online {
         return Err(session_error(
@@ -400,9 +406,7 @@ fn read_income(
     let jump_url = url::Url::parse(FINANCE_JUMP_URL)
         .map_err(|_| session_error("invalid_input", "finance session input is invalid"))?;
     let (cookie, expiry) = service.cookie_header_for_transmission(&jump_url)?;
-    if let Err(failure) = admit_session_read(lease) {
-        return Err(failure);
-    }
+    admit_session_read(lease)?;
     if expiry.is_some_and(|expiry| std::time::SystemTime::now() >= expiry) {
         return Err(session_error(
             "scoped_cookie_unusable",
@@ -463,7 +467,10 @@ fn read_income(
         ));
     }
     if challenge {
-        return Err(session_error("challenge_requires_human", "finance jump requires review"));
+        return Err(session_error(
+            "challenge_requires_human",
+            "finance jump requires review",
+        ));
     }
     if status != 302 {
         return Err(session_error(
@@ -473,16 +480,16 @@ fn read_income(
     }
     let location = zeroize::Zeroizing::new(
         response
-        .headers()
-        .get("location")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            session_error(
-                "authentication_unconfirmed",
-                "finance portal jump carried no query-service target",
-            )
-        })?,
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                session_error(
+                    "authentication_unconfirmed",
+                    "finance portal jump carried no query-service target",
+                )
+            })?,
     );
     // The jump target carries credential material in its query. Split it
     // first so no credential-bearing URL object is ever built, and only the
@@ -537,9 +544,7 @@ fn read_income(
         ));
     };
     let referer = location.as_str();
-    if let Err(failure) = admit_session_read(lease) {
-        return Err(failure);
-    }
+    admit_session_read(lease)?;
     let mut login = client
         .post(FINANCE_LOGIN_URL)
         .form(&[
@@ -580,9 +585,7 @@ fn read_income(
     let mut pages = 0u32;
     let mut expected_total: Option<usize> = None;
     for page in 1..=FINANCE_MAX_PAGES {
-        if let Err(failure) = admit_session_read(lease) {
-            return Err(failure);
-        }
+        admit_session_read(lease)?;
         let mut income = client
             .post(FINANCE_INCOME_URL)
             .header("Authorization", format!("Bearer {}", token.as_str()))
@@ -654,7 +657,10 @@ fn read_income(
     if user.len() >= 8 {
         secrets.push(user);
     }
-    Ok((json!({"state": "records", "records": records, "pages": pages}), secrets))
+    Ok((
+        json!({"state": "records", "records": records, "pages": pages}),
+        secrets,
+    ))
 }
 
 fn client_response_body(response: reqwest::blocking::Response) -> Result<Vec<u8>, Error> {
@@ -702,7 +708,10 @@ fn envelope_token(body: &Value) -> Result<String, Error> {
         .filter(|token| !token.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| {
-            session_error("upstream_parse", "finance response carried no session token")
+            session_error(
+                "upstream_parse",
+                "finance response carried no session token",
+            )
         })
 }
 
@@ -717,7 +726,10 @@ fn income_page(body: &Value) -> Result<(Vec<Value>, usize), Error> {
         .get("data")
         .filter(|value| value.is_object())
         .ok_or_else(|| {
-            session_error("upstream_parse", "finance income response carried no data object")
+            session_error(
+                "upstream_parse",
+                "finance income response carried no data object",
+            )
         })?;
     let (rows_key, total_key) = if data.get("mx").is_some() || data.get("total").is_some() {
         ("mx", "total")
@@ -753,9 +765,7 @@ fn amount_cents(value: &Value) -> Result<Option<i64>, Error> {
     }
     let number = value
         .as_number()
-        .ok_or_else(|| {
-            session_error("upstream_parse", "finance income amount was not a number")
-        })?
+        .ok_or_else(|| session_error("upstream_parse", "finance income amount was not a number"))?
         .to_string();
     let (negative, text) = number
         .strip_prefix('-')
@@ -770,24 +780,30 @@ fn amount_cents(value: &Value) -> Result<Option<i64>, Error> {
             "finance income amount was not a decimal amount",
         ));
     }
-    let whole = whole.parse::<i64>().map_err(|_| {
-        session_error("upstream_parse", "finance income amount was out of range")
-    })?;
+    let whole = whole
+        .parse::<i64>()
+        .map_err(|_| session_error("upstream_parse", "finance income amount was out of range"))?;
     let fraction = match fraction.len() {
         0 => 0,
-        1 => fraction.parse::<i64>().map_err(|_| {
-            session_error("upstream_parse", "finance income amount was not a decimal amount")
-        })? * 10,
+        1 => {
+            fraction.parse::<i64>().map_err(|_| {
+                session_error(
+                    "upstream_parse",
+                    "finance income amount was not a decimal amount",
+                )
+            })? * 10
+        }
         _ => fraction.parse::<i64>().map_err(|_| {
-            session_error("upstream_parse", "finance income amount was not a decimal amount")
+            session_error(
+                "upstream_parse",
+                "finance income amount was not a decimal amount",
+            )
         })?,
     };
     let cents = whole
         .checked_mul(100)
         .and_then(|value| value.checked_add(fraction))
-        .ok_or_else(|| {
-            session_error("upstream_parse", "finance income amount was out of range")
-        })?;
+        .ok_or_else(|| session_error("upstream_parse", "finance income amount was out of range"))?;
     Ok(Some(if negative { -cents } else { cents }))
 }
 
@@ -796,9 +812,7 @@ fn income_record(row: &Value) -> Result<Value, Error> {
         .get("lsh")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            session_error("upstream_parse", "finance income row carried no serial")
-        })?
+        .ok_or_else(|| session_error("upstream_parse", "finance income row carried no serial"))?
         .to_owned();
     let project = row
         .get("ffxmmc")
@@ -822,7 +836,10 @@ fn income_record(row: &Value) -> Result<Value, Error> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            session_error("upstream_parse", "finance income row carried no recorded date")
+            session_error(
+                "upstream_parse",
+                "finance income row carried no recorded date",
+            )
         })?
         .to_owned();
     let year = row
@@ -832,9 +849,7 @@ fn income_record(row: &Value) -> Result<Value, Error> {
                 .as_i64()
                 .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
         })
-        .ok_or_else(|| {
-            session_error("upstream_parse", "finance income row carried no year")
-        })?;
+        .ok_or_else(|| session_error("upstream_parse", "finance income row carried no year"))?;
     let month = row
         .get("yue")
         .and_then(|value| {
@@ -842,9 +857,7 @@ fn income_record(row: &Value) -> Result<Value, Error> {
                 .as_i64()
                 .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
         })
-        .ok_or_else(|| {
-            session_error("upstream_parse", "finance income row carried no month")
-        })?;
+        .ok_or_else(|| session_error("upstream_parse", "finance income row carried no month"))?;
     Ok(json!({
         "serial": serial,
         "project": project,

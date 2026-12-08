@@ -163,10 +163,22 @@ fn native_slides_cli_needs_online_authorization_and_refuses_caller_urls() {
         "authorized":false,"selection":{"course_id":"7","sub_id":"42"},
         "session_ref":"1".repeat(64),"private_dir":dir.0
     });
-    rejected(invoke_recordings(&input.to_string(), "slides", &[]), "invalid_input", 2);
-    rejected(invoke_recordings(&input.to_string(), "slides", &["--online"]), "permission", 5);
+    rejected(
+        invoke_recordings(&input.to_string(), "slides", &[]),
+        "invalid_input",
+        2,
+    );
+    rejected(
+        invoke_recordings(&input.to_string(), "slides", &["--online"]),
+        "permission",
+        5,
+    );
     input["authorized"] = json!(true);
     input["url"] = json!("https://example.invalid/slide.jpg");
-    rejected(invoke_recordings(&input.to_string(), "slides", &["--online"]), "invalid_input", 2);
+    rejected(
+        invoke_recordings(&input.to_string(), "slides", &["--online"]),
+        "invalid_input",
+        2,
+    );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

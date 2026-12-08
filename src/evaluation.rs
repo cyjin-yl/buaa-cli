@@ -426,6 +426,7 @@ fn session_denied(value: &Value) -> bool {
             )
         })
 }
+#[allow(clippy::too_many_arguments)]
 fn evidence(
     bytes: &[u8],
     content_type: Option<String>,
@@ -579,9 +580,8 @@ fn admission(response: ResponseAdmission<'_>) -> Result<Value, Error> {
                     true,
                 ))
             })
-            .map(|admitted| {
+            .inspect(|_admitted| {
                 drop(value);
-                admitted
             }),
     }
 }
@@ -1650,7 +1650,9 @@ pub fn session(input: &str, online: bool) -> Result<Value, Error> {
             _ => unreachable!("operation validated above"),
         }
     })?;
-    Ok(json!({"status":"ok","session_acceptance":"authenticated","source":"authenticated_session","read":request.operation,"result":value}))
+    Ok(
+        json!({"status":"ok","session_acceptance":"authenticated","source":"authenticated_session","read":request.operation,"result":value}),
+    )
 }
 
 fn read_after_handoff(
@@ -1678,9 +1680,7 @@ fn read_after_handoff(
     // The CAS exchange completed and produced a usable scoped cookie; settle
     // the authentication attempt as a successful bounded login. The read that
     // follows acquires its own interactive lease through `Client`.
-    lease
-        .finish(Outcome::Success)
-        .map_err(Error::Local)?;
+    lease.finish(Outcome::Success).map_err(Error::Local)?;
     // Reuse the module's proven read admission, not a second copy of it.
     let reader = Client::with_secret(cookie)?;
     read(&reader)
@@ -2390,7 +2390,7 @@ mod tests {
             br#"{"session_cookie":{"name":"private_cookie_fixture"}}"#,
         )
         .unwrap();
-        assert_eq!(sensitive_json(&cookie, "private_cookie_fixture"), true);
+        assert!(sensitive_json(&cookie, "private_cookie_fixture"));
         drop(cookie);
     }
     #[test]
@@ -2933,7 +2933,9 @@ mod tests {
         missing.metadata.as_object_mut().unwrap().remove("rwh");
         assert!(matches!(
             prepare(missing, &topics, &pattern),
-            Err(Error::Invalid("explicit complete submission metadata required"))
+            Err(Error::Invalid(
+                "explicit complete submission metadata required"
+            ))
         ));
         intent.metadata["rwh"] = Value::Null;
         let no_usable_handle = prepare(intent, &topics, &pattern).unwrap();
@@ -3063,9 +3065,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "buaa-evaluation-ticket-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
         let governor = Governor::isolated_for_test(&path).unwrap();
         let mut lease = governor.try_acquire(RequestKind::Authentication).unwrap();
         lease.observe_http(500, None, false).unwrap();
@@ -3088,9 +3096,15 @@ mod tests {
             "CAS handoff refused: relying_party_error (Synthetic ticket HTTP 500); no read was sent"));
         // The governor does not persist credential-rejection or captcha
         // verdicts, so check the disposition passed to settlement directly.
-        assert!(matches!(cas_failure_outcome(failure.code), Some(Outcome::Http {
-            status: 500, retry_after: None, challenge: false, network_failure: false,
-        })));
+        assert!(matches!(
+            cas_failure_outcome(failure.code),
+            Some(Outcome::Http {
+                status: 500,
+                retry_after: None,
+                challenge: false,
+                network_failure: false,
+            })
+        ));
         assert!(!status.safety_latched);
         assert_eq!(status.consecutive_network_failures, 0);
     }
@@ -3100,12 +3114,20 @@ mod tests {
         let output = run_session(
             r#"{"username":"owner","password":"owner-password","intent":"LOGIN owner evaluation","operation":"tasks","student":"owner"}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("explicit authorization for one evaluation authentication attempt is required"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid(
+                "explicit authorization for one evaluation authentication attempt is required"
+            ))
+        ));
         // The intent must bind the username to the evaluation relying party.
         let output = run_session(
             r#"{"authorized":true,"username":"owner","password":"owner-password","intent":"LOGIN owner boya","operation":"tasks","student":"owner"}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("authentication intent does not match"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid("authentication intent does not match"))
+        ));
         // Only the bounded read operations are admissible; a mutation or an
         // unknown operation is refused before any request is made.
         for operation in ["submit", "status", ""] {
@@ -3114,34 +3136,54 @@ mod tests {
                 operation
             );
             let output = run_session(&command);
-            assert!(matches!(output, Err(Error::Invalid("invalid session read operation"))));
+            assert!(matches!(
+                output,
+                Err(Error::Invalid("invalid session read operation"))
+            ));
         }
         // Without explicit online permission the session is refused and no
         // request is sent, even when the credential is admissible.
         let output = run_session(
             r#"{"authorized":true,"username":"owner","password":"owner-password","intent":"LOGIN owner evaluation","operation":"tasks","student":"owner"}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("session requires explicit online permission; no request was made"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid(
+                "session requires explicit online permission; no request was made"
+            ))
+        ));
         // Empty credentials are refused by the shared CAS validator before any
         // lease is opened; the online path still runs the check offline.
         let output = run_session_online(
             r#"{"authorized":true,"username":"owner","password":"","intent":"LOGIN owner evaluation","operation":"tasks","student":"owner"}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("credentials are not admissible"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid("credentials are not admissible"))
+        ));
         // A control-bearing credential (a literal tab inside a valid JSON
         // string) is likewise refused before any lease is opened.
         let output = run_session_online(
             r#"{"authorized":true,"username":"owner","password":"bad\tsecret","intent":"LOGIN owner evaluation","operation":"tasks","student":"owner"}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("credentials are not admissible"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid("credentials are not admissible"))
+        ));
         // A positional or unknown-field session command is refused as an
         // invalid command, not dispatched as a partially parsed request.
         let output = run_session(r#"["owner","owner-password"]"#);
-        assert!(matches!(output, Err(Error::Invalid("invalid evaluation session command"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid("invalid evaluation session command"))
+        ));
         let output = run_session(
             r#"{"authorized":true,"username":"owner","password":"owner-password","intent":"LOGIN owner evaluation","operation":"tasks","student":"owner","unexpected":true}"#,
         );
-        assert!(matches!(output, Err(Error::Invalid("invalid evaluation session command"))));
+        assert!(matches!(
+            output,
+            Err(Error::Invalid("invalid evaluation session command"))
+        ));
     }
     fn run_session(input: &str) -> Result<Value, Error> {
         session(input, false)

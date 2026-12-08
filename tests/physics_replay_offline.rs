@@ -8,11 +8,23 @@ fn replay(body: &str, mime: &str) -> Value {
         "data":STANDARD.encode(body.as_bytes()), "content_type":mime});
     let mut child = Command::new(env!("CARGO_BIN_EXE_buaa"))
         .arg("physics-experiment")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["source"], "operator_supplied_response_bytes");
     assert_eq!(value["online_acceptance"], false);
@@ -42,31 +54,49 @@ fn widget_text_cannot_hide_numeric_continuation() {
 fn invalid_mime_does_not_release_original() {
     let value = replay("ordinary", "text/html; charset=utf-8;");
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
-    assert_eq!(value["raw_evidence"]["raw_withheld_reason"], "response_safety_unreviewed");
+    assert_eq!(
+        value["raw_evidence"]["raw_withheld_reason"],
+        "response_safety_unreviewed"
+    );
     assert!(value["raw_evidence"]["data"].is_null());
 }
 
 #[test]
 fn confirmed_sensitive_control_survives_unrelated_noscript() {
-    let value = replay("<input type=password value=synthetic-private><noscript>fallback</noscript>", "text/html; charset=utf-8");
-    assert_eq!(value["raw_evidence"]["raw_withheld_reason"], "sensitive_response_material");
+    let value = replay(
+        "<input type=password value=synthetic-private><noscript>fallback</noscript>",
+        "text/html; charset=utf-8",
+    );
+    assert_eq!(
+        value["raw_evidence"]["raw_withheld_reason"],
+        "sensitive_response_material"
+    );
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(!value.to_string().contains("synthetic-private"));
 }
 
 #[test]
 fn long_numeric_character_reference_cannot_hide_private_marker() {
-    let body = format!("<p>分组代号：A 剩余空位：1</p><p>pass&#{}8203;word:opaque-fixture-value</p>", "0".repeat(64));
+    let body = format!(
+        "<p>分组代号：A 剩余空位：1</p><p>pass&#{}8203;word:opaque-fixture-value</p>",
+        "0".repeat(64)
+    );
     let value = replay(&body, "text/html; charset=utf-8");
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
-    assert_eq!(value["raw_evidence"]["raw_withheld_reason"], "sensitive_response_material");
+    assert_eq!(
+        value["raw_evidence"]["raw_withheld_reason"],
+        "sensitive_response_material"
+    );
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
 }
 
 #[test]
 fn numeric_reference_without_semicolon_cannot_hide_private_marker() {
-    let value = replay("<p>分组代号：A 剩余空位：1</p><p>pass&#8203word:opaque-fixture-value</p>", "text/html; charset=utf-8");
+    let value = replay(
+        "<p>分组代号：A 剩余空位：1</p><p>pass&#8203word:opaque-fixture-value</p>",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -74,7 +104,10 @@ fn numeric_reference_without_semicolon_cannot_hide_private_marker() {
 
 #[test]
 fn legacy_named_reference_without_semicolon_cannot_hide_private_marker() {
-    let value = replay("<p>分组代号：A 剩余空位：1</p><p>pass&shyword:opaque-fixture-value</p>", "text/html; charset=utf-8");
+    let value = replay(
+        "<p>分组代号：A 剩余空位：1</p><p>pass&shyword:opaque-fixture-value</p>",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -82,7 +115,10 @@ fn legacy_named_reference_without_semicolon_cannot_hide_private_marker() {
 
 #[test]
 fn printable_numeric_reference_without_semicolon_cannot_hide_private_marker() {
-    let value = replay("<p>分组代号：A 剩余空位：1</p><p>pass&#97word:opaque-fixture-value</p>", "text/html; charset=utf-8");
+    let value = replay(
+        "<p>分组代号：A 剩余空位：1</p><p>pass&#97word:opaque-fixture-value</p>",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -90,7 +126,10 @@ fn printable_numeric_reference_without_semicolon_cannot_hide_private_marker() {
 
 #[test]
 fn printable_named_reference_without_semicolon_cannot_hide_private_marker() {
-    let value = replay("<p>分组代号：A 剩余空位：1</p><p>pass&ampword:opaque-fixture-value</p>", "text/html; charset=utf-8");
+    let value = replay(
+        "<p>分组代号：A 剩余空位：1</p><p>pass&ampword:opaque-fixture-value</p>",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -139,7 +178,8 @@ fn discarded_frameset_source_never_becomes_raw_evidence() {
 
 #[test]
 fn discarded_frameset_text_without_references_is_still_screened() {
-    let body = "<!doctype html><frameset><label>pass<b>word</b>:opaque-fixture-value</label></frameset>";
+    let body =
+        "<!doctype html><frameset><label>pass<b>word</b>:opaque-fixture-value</label></frameset>";
     let value = replay(body, "text/html; charset=utf-8");
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
@@ -148,7 +188,8 @@ fn discarded_frameset_text_without_references_is_still_screened() {
 
 #[test]
 fn duplicate_attribute_content_is_not_assumed_reviewed() {
-    let body = "<p>分组代号：A 剩余空位：1</p><input title='ordinary' title='opaque-fixture-value'>";
+    let body =
+        "<p>分组代号：A 剩余空位：1</p><input title='ordinary' title='opaque-fixture-value'>";
     let value = replay(body, "text/html; charset=utf-8");
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
@@ -166,7 +207,10 @@ fn chinese_private_label_in_comment_is_not_released() {
 
 #[test]
 fn whitespace_split_private_label_in_comment_is_withheld() {
-    let value = replay("<p>分组代号：A 剩余空位：1</p><!-- pass word:opaque-fixture-value -->", "text/html; charset=utf-8");
+    let value = replay(
+        "<p>分组代号：A 剩余空位：1</p><!-- pass word:opaque-fixture-value -->",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -174,7 +218,10 @@ fn whitespace_split_private_label_in_comment_is_withheld() {
 
 #[test]
 fn whitespace_split_private_label_in_doctype_is_withheld() {
-    let value = replay("<!DOCTYPE html PUBLIC \"pass word\" \"fixture\"><p>分组代号：A 剩余空位：1</p>", "text/html; charset=utf-8");
+    let value = replay(
+        "<!DOCTYPE html PUBLIC \"pass word\" \"fixture\"><p>分组代号：A 剩余空位：1</p>",
+        "text/html; charset=utf-8",
+    );
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
     assert!(value["raw_evidence"]["data"].is_null());
     assert!(value["data"].is_null());
@@ -186,16 +233,36 @@ fn bounded_replay(body: &str, seconds: u64) -> Value {
 
     let input = json!({"operation":"physics-select","action":"replay","kind":"groups",
         "data":STANDARD.encode(body.as_bytes()),"content_type":"text/html; charset=utf-8"});
-    let mut child = Command::new(env!("CARGO_BIN_EXE_buaa")).arg("physics-experiment")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_buaa"))
+        .arg("physics-experiment")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || { let mut bytes = Vec::new(); stdout.read_to_end(&mut bytes).unwrap(); bytes });
-    let err = std::thread::spawn(move || { let mut bytes = Vec::new(); stderr.read_to_end(&mut bytes).unwrap(); bytes });
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() { break status; }
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -214,7 +281,9 @@ fn bounded_replay(body: &str, seconds: u64) -> Value {
 #[test]
 fn oversized_tag_is_rejected_within_a_bounded_worker_deadline() {
     let mut body = String::from("<div");
-    for i in 0..100_000 { body.push_str(&format!(" a{i:05}=x")); }
+    for i in 0..100_000 {
+        body.push_str(&format!(" a{i:05}=x"));
+    }
     body.push_str("></div>");
     let value = bounded_replay(&body, 10);
     assert_eq!(value["raw_evidence"]["raw_withheld"], true);
@@ -226,7 +295,9 @@ fn many_short_attribute_sets_remain_readable_within_a_bounded_deadline() {
     let mut body = String::from("<p>分组代号：A 剩余空位：1</p><p>&amp;</p>");
     for _ in 0..64 {
         body.push_str("<div");
-        for i in 0..512 { body.push_str(&format!(" a{i:04}=x")); }
+        for i in 0..512 {
+            body.push_str(&format!(" a{i:04}=x"));
+        }
         body.push_str("></div>");
     }
     let value = bounded_replay(&body, 20);

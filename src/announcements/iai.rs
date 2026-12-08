@@ -4,8 +4,7 @@ use super::{
     article_body, article_output, bind_college_board, college_directory_attribution, college_html,
     describe_college_surface, element_text, entry_in_scope, failed_contract, html_fallback,
     invalid_article, invalid_list, is_http, is_safe_public_fallback,
-    is_safe_public_fallback_document, parse_iso_date, retrieval, unavailable,
-    viewer,
+    is_safe_public_fallback_document, parse_iso_date, retrieval, unavailable, viewer,
 };
 use crate::net::{
     ArchiveClient, CacheMode, Error, IAI_NOTICES_URL, IAI_ROOT_URL, Response, iai_path_allowed,
@@ -298,7 +297,10 @@ fn declared_embedded_document(
     let scripts = Selector::parse("script").map_err(|_| unavailable())?;
     let mut original: Option<String> = None;
     let mut previews = Vec::new();
-    for script in body.select(&scripts).filter(|node| !super::inert_element(*node)) {
+    for script in body
+        .select(&scripts)
+        .filter(|node| !super::inert_element(*node))
+    {
         if script.value().attr("src").is_some() {
             continue;
         }
@@ -632,7 +634,9 @@ mod tests {
                 .code,
             "unavailable"
         );
-        assert!(!crate::announcements::is_safe_public_fallback(&link_response));
+        assert!(!crate::announcements::is_safe_public_fallback(
+            &link_response
+        ));
 
         let control_response = response(
             IAI_NOTICES_URL,

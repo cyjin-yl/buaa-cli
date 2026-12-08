@@ -524,7 +524,10 @@ fn get_source<T>(
 }
 
 fn credential_echo() -> Error {
-    Error::new("sensitive_response_withheld", "The classroom source echoes a session credential.")
+    Error::new(
+        "sensitive_response_withheld",
+        "The classroom source echoes a session credential.",
+    )
 }
 
 pub(super) fn get_lesson<T>(
@@ -563,7 +566,8 @@ struct MediaDeclaration {
 
 impl MediaDeclaration {
     fn new(declared_url: &str, duration_seconds: u64) -> Result<Self, Error> {
-        let (url, scheme_upgraded) = admitted_media_url(declared_url).map_err(|_| source_layout())?;
+        let (url, scheme_upgraded) =
+            admitted_media_url(declared_url).map_err(|_| source_layout())?;
         Ok(Self {
             url,
             duration_seconds,
@@ -572,7 +576,9 @@ impl MediaDeclaration {
     }
 
     fn declared_url(&self) -> &str {
-        self.declared_http_url.as_deref().unwrap_or(self.url.as_str())
+        self.declared_http_url
+            .as_deref()
+            .unwrap_or(self.url.as_str())
     }
 }
 
@@ -1331,7 +1337,10 @@ fn download_media(
 ) -> Result<Value, Error> {
     let mut request = client
         .get(url.clone())
-        .header(reqwest::header::ACCEPT, "video/mp4,application/octet-stream")
+        .header(
+            reqwest::header::ACCEPT,
+            "video/mp4,application/octet-stream",
+        )
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
     if matches!(stream, Stream::Ppt) {
         request = request.header(reqwest::header::REFERER, PPT_REFERER);
@@ -1340,29 +1349,36 @@ fn download_media(
         let last = budget.checked_sub(1).ok_or_else(invalid)?;
         request = request.header(reqwest::header::RANGE, format!("bytes=0-{last}"));
     }
-    read_resource(governor, request, || {}, |response| {
-        if mode == "head" {
-            return read_prefix(response, budget);
-        }
-        if response.status().as_u16() != 200
-            || response.headers().contains_key(reqwest::header::CONTENT_RANGE)
-        {
-            return Err(unavailable());
-        }
-        if !identity_encoding(&response)? || has_transfer_encoding(&response)? {
-            return Err(media_invalid());
-        }
-        let (content_type, _) = media_content_type(&response)?;
-        let declared_length = content_length(&response)?;
-        stream_full_response(
-            response,
-            private.ok_or_else(invalid)?,
-            url,
-            budget,
-            content_type,
-            declared_length,
-        )
-    })
+    read_resource(
+        governor,
+        request,
+        || {},
+        |response| {
+            if mode == "head" {
+                return read_prefix(response, budget);
+            }
+            if response.status().as_u16() != 200
+                || response
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_RANGE)
+            {
+                return Err(unavailable());
+            }
+            if !identity_encoding(&response)? || has_transfer_encoding(&response)? {
+                return Err(media_invalid());
+            }
+            let (content_type, _) = media_content_type(&response)?;
+            let declared_length = content_length(&response)?;
+            stream_full_response(
+                response,
+                private.ok_or_else(invalid)?,
+                url,
+                budget,
+                content_type,
+                declared_length,
+            )
+        },
+    )
 }
 
 fn read_prefix(response: Response, budget: u64) -> Result<Value, Error> {
@@ -1447,14 +1463,21 @@ pub(super) fn read_resource<T>(
         };
         observed();
         status = Some(response.status().as_u16());
-        retry_after = response.headers().get_all(reqwest::header::RETRY_AFTER)
-            .iter().find_map(|value| value.to_str().ok()).map(str::to_owned);
+        retry_after = response
+            .headers()
+            .get_all(reqwest::header::RETRY_AFTER)
+            .iter()
+            .find_map(|value| value.to_str().ok())
+            .map(str::to_owned);
         challenge = response_challenged(&response);
         if lease
             .observe_http_many(
                 response.status().as_u16(),
-                response.headers().get_all(reqwest::header::RETRY_AFTER)
-                    .iter().map(|value| value.to_str().ok()),
+                response
+                    .headers()
+                    .get_all(reqwest::header::RETRY_AFTER)
+                    .iter()
+                    .map(|value| value.to_str().ok()),
                 challenge,
             )
             .is_err()
@@ -1466,7 +1489,10 @@ pub(super) fn read_resource<T>(
             return Err(rejected());
         }
         if status == Some(429) {
-            return Err(Error::new("rate_limited", "Classroom media request was rate limited."));
+            return Err(Error::new(
+                "rate_limited",
+                "Classroom media request was rate limited.",
+            ));
         }
         if challenge {
             return Err(rejected());
@@ -1582,7 +1608,8 @@ fn acquire_selected(
     } else {
         let mut url = Url::parse(CLASSROOM_ORIGIN).map_err(|_| invalid())?;
         url.set_path(SUB_DETAIL_PATH);
-        url.query_pairs_mut().append_pair("sub_id", &selection.sub_id);
+        url.query_pairs_mut()
+            .append_pair("sub_id", &selection.sub_id);
         get_source(&url, credentials, |response, value| {
             let declaration =
                 playback_facts(value, selection, positive_value(lesson.get("sub_status")))?;
@@ -1810,8 +1837,14 @@ mod tests {
         let request = parse_input(legacy).unwrap();
         assert!(matches!(request.stream, Stream::Default));
         assert_eq!(request.selection.unwrap().sub_id, "11");
-        assert!(matches!(parse_input(r#"{"stream":"default"}"#).unwrap().stream, Stream::Default));
-        assert!(matches!(parse_input(r#"{"stream":"p\u0070t"}"#).unwrap().stream, Stream::Ppt));
+        assert!(matches!(
+            parse_input(r#"{"stream":"default"}"#).unwrap().stream,
+            Stream::Default
+        ));
+        assert!(matches!(
+            parse_input(r#"{"stream":"p\u0070t"}"#).unwrap().stream,
+            Stream::Ppt
+        ));
         let media_schema = schema();
         let stream_schema = &media_schema["input"]["properties"]["stream"];
         assert_eq!(stream_schema["enum"], json!(["default", "ppt"]));
@@ -1829,7 +1862,11 @@ mod tests {
             r#"{"stream":null}"#,
             r#"{"stream":{"ppt":null}}"#,
         ] {
-            assert_eq!(parse_input(bad).err().unwrap().code, "invalid_input", "{bad}");
+            assert_eq!(
+                parse_input(bad).err().unwrap().code,
+                "invalid_input",
+                "{bad}"
+            );
         }
     }
 
@@ -1867,7 +1904,10 @@ mod tests {
             ] {
                 let lesson = json!({"video_list":list});
                 let data = lesson.as_object().unwrap();
-                assert_eq!(Stream::Ppt.lesson_declaration(data).err(), Some(source_layout()));
+                assert_eq!(
+                    Stream::Ppt.lesson_declaration(data).err(),
+                    Some(source_layout())
+                );
                 assert!(Stream::Default.lesson_declaration(data).unwrap().is_none());
             }
         }
@@ -1886,7 +1926,10 @@ mod tests {
             if let Some(list) = list {
                 data["video_list"] = list;
             }
-            let error = Stream::Ppt.lesson_declaration(data.as_object().unwrap()).err().unwrap();
+            let error = Stream::Ppt
+                .lesson_declaration(data.as_object().unwrap())
+                .err()
+                .unwrap();
             assert_eq!(error.code, "ppt_stream_unavailable");
         }
     }
@@ -1909,7 +1952,10 @@ mod tests {
         ] {
             let lesson = json!({"video_list":list, "playurl":{"2":TEACHER}, "duration":99});
             let data = lesson.as_object().unwrap();
-            assert_eq!(Stream::Ppt.lesson_declaration(data).err().unwrap().code, "invalid_input");
+            assert_eq!(
+                Stream::Ppt.lesson_declaration(data).err().unwrap().code,
+                "invalid_input"
+            );
             assert!(Stream::Default.lesson_declaration(data).unwrap().is_none());
         }
         for url in [
@@ -1922,7 +1968,10 @@ mod tests {
             "https://resource.msa.buaa.edu.cn/play/2/screen.m3u8",
         ] {
             let lesson = json!({"video_list":[{"type":2,"preview_url":url,"duration":74}]});
-            assert_eq!(ppt_declaration(lesson.as_object().unwrap()).err().unwrap(), source_layout());
+            assert_eq!(
+                ppt_declaration(lesson.as_object().unwrap()).err().unwrap(),
+                source_layout()
+            );
         }
     }
 
@@ -1953,7 +2002,10 @@ mod tests {
             })
         };
         let mut lesson = json!({"course_id":7,"sub_id":"11","tenant_code":21});
-        assert_eq!(decode(lesson.clone()).unwrap().unwrap_err().code, "ppt_stream_unavailable");
+        assert_eq!(
+            decode(lesson.clone()).unwrap().unwrap_err().code,
+            "ppt_stream_unavailable"
+        );
         lesson["video_list"] = json!([{"type":2,"preview_url":PPT,"duration":74}]);
         assert_eq!(decode(lesson.clone()).unwrap().unwrap(), 74);
         for identity in ["course_id", "sub_id", "tenant_code"] {
@@ -1970,9 +2022,13 @@ mod tests {
         for list in [
             format!(r#"{{"same":{entry},"s\u0061me":{entry}}}"#),
             format!(r#"[{{"type":3,"type":2,"preview_url":"{TEACHER}","duration":74}}]"#),
-            format!(r#"[{{"type":2,"preview_url":"{PPT}","preview_url":"{TEACHER}","duration":74}}]"#),
+            format!(
+                r#"[{{"type":2,"preview_url":"{PPT}","preview_url":"{TEACHER}","duration":74}}]"#
+            ),
         ] {
-            let body = format!(r#"{{"code":0,"data":{{"course_id":7,"sub_id":11,"video_list":{list}}}}}"#).into_bytes();
+            let body =
+                format!(r#"{{"code":0,"data":{{"course_id":7,"sub_id":11,"video_list":{list}}}}}"#)
+                    .into_bytes();
             let response = SourceResponse {
                 url: url.clone(),
                 status: 200,
@@ -1994,11 +2050,29 @@ mod tests {
     #[test]
     fn resource_errors_preserve_http_and_body_failure_accounting() {
         for (status, headers, expected_code, consumer_called, failures) in [
-            (403, "Content-Type: text/plain\r\n", "auth_latched", false, 0),
+            (
+                403,
+                "Content-Type: text/plain\r\n",
+                "auth_latched",
+                false,
+                0,
+            ),
             (404, "Content-Type: text/plain\r\n", "unavailable", false, 0),
             (429, "Retry-After: 60\r\n", "rate_limited", false, 0),
-            (404, "Content-Type: image/jpeg\r\nContent-Type: text/html\r\n", "invalid_media", false, 1),
-            (200, "Content-Type: image/jpeg\r\n", "invalid_media", true, 1),
+            (
+                404,
+                "Content-Type: image/jpeg\r\nContent-Type: text/html\r\n",
+                "invalid_media",
+                false,
+                1,
+            ),
+            (
+                200,
+                "Content-Type: image/jpeg\r\n",
+                "invalid_media",
+                true,
+                1,
+            ),
             (200, "X-Challenge: required\r\n", "auth_latched", false, 0),
         ] {
             let fixture = TransferFixture::new();
@@ -2019,7 +2093,14 @@ mod tests {
             assert!(observed.get());
             assert_eq!(called, consumer_called);
             server.join().unwrap();
-            assert_eq!(fixture.governor.status().unwrap().consecutive_network_failures, failures);
+            assert_eq!(
+                fixture
+                    .governor
+                    .status()
+                    .unwrap()
+                    .consecutive_network_failures,
+                failures
+            );
         }
     }
 
@@ -2034,7 +2115,14 @@ mod tests {
             |_| panic!("there is no body to consume"),
         );
         assert_eq!(result.unwrap_err(), unavailable());
-        assert_eq!(fixture.governor.status().unwrap().consecutive_network_failures, 1);
+        assert_eq!(
+            fixture
+                .governor
+                .status()
+                .unwrap()
+                .consecutive_network_failures,
+            1
+        );
     }
 
     #[test]
@@ -2049,7 +2137,9 @@ mod tests {
             ));
             download_media(&client, &fixture.governor, &url, stream, "head", 16, None).unwrap();
             let request = server.join().unwrap().to_ascii_lowercase();
-            let mut observed = request.lines().filter_map(|line| line.strip_prefix("referer: "));
+            let mut observed = request
+                .lines()
+                .filter_map(|line| line.strip_prefix("referer: "));
             assert_eq!(observed.next(), referer);
             assert_eq!(observed.next(), None);
             assert!(!request.contains("cookie:"));
@@ -2086,7 +2176,12 @@ mod tests {
         assert!(!display.exists());
         let bytes = std::fs::read(fixture.private.display.join(media_name)).unwrap();
         assert_eq!(bytes.as_slice(), MP4);
-        let receipt = read_receipt(open_existing(destination.0, &receipt_name).unwrap().unwrap()).unwrap();
+        let receipt = read_receipt(
+            open_existing(destination.0, &receipt_name)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(receipt.url, url.as_str());
         assert_eq!(receipt.bytes, budget);
         let cached = cached_media(destination, &url, budget).unwrap().unwrap();
@@ -2216,7 +2311,18 @@ mod tests {
             let fixture = TransferFixture::new();
             let headers = format!("Content-Type: video/mp4\r\n{extra}");
             let (client, url, server) = serve_once(raw_reply(status, &headers, declared, body));
-            assert!(download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).is_err());
+            assert!(
+                download_media(
+                    &client,
+                    &fixture.governor,
+                    &url,
+                    Stream::Default,
+                    "head",
+                    16,
+                    None
+                )
+                .is_err()
+            );
             server.join().unwrap();
         }
         let fixture = TransferFixture::new();
@@ -2226,7 +2332,16 @@ mod tests {
             16,
             &MP4[..16],
         ));
-        let output = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap();
+        let output = download_media(
+            &client,
+            &fixture.governor,
+            &url,
+            Stream::Default,
+            "head",
+            16,
+            None,
+        )
+        .unwrap();
         assert_eq!(output["bytes_read"], 16);
         assert_eq!(output["declared_content_length"], 24);
         assert_eq!(
@@ -2286,20 +2401,26 @@ mod tests {
             MP4.len(),
             MP4,
         ));
-        assert!(download_media(
-            &client,
-            &fixture.governor,
-            &url,
-            Stream::Default,
-            "full",
-            32,
-            Some(fixture.private.destination()),
-        ).is_err());
+        assert!(
+            download_media(
+                &client,
+                &fixture.governor,
+                &url,
+                Stream::Default,
+                "full",
+                32,
+                Some(fixture.private.destination()),
+            )
+            .is_err()
+        );
         server.join().unwrap();
         let status = fixture.governor.status().unwrap();
         assert!(!status.safety_latched);
         assert!(status.cooldown_wait > Duration::from_secs(3590));
-        assert_eq!(std::fs::read_dir(&fixture.private.display).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(&fixture.private.display).unwrap().count(),
+            0
+        );
     }
 
     #[test]
@@ -2311,23 +2432,33 @@ mod tests {
             MP4.len(),
             MP4,
         ));
-        assert!(download_media(
-            &client,
-            &fixture.governor,
-            &url,
-            Stream::Default,
-            "full",
-            32,
-            Some(fixture.private.destination()),
-        ).is_err());
+        assert!(
+            download_media(
+                &client,
+                &fixture.governor,
+                &url,
+                Stream::Default,
+                "full",
+                32,
+                Some(fixture.private.destination()),
+            )
+            .is_err()
+        );
         server.join().unwrap();
         assert!(!fixture.governor.status().unwrap().safety_latched);
-        assert_eq!(std::fs::read_dir(&fixture.private.display).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(&fixture.private.display).unwrap().count(),
+            0
+        );
     }
 
     #[test]
     fn media_status_refusals_precede_ambiguous_framing() {
-        for (status, code) in [(401, "auth_latched"), (403, "auth_latched"), (429, "rate_limited")] {
+        for (status, code) in [
+            (401, "auth_latched"),
+            (403, "auth_latched"),
+            (429, "rate_limited"),
+        ] {
             let fixture = TransferFixture::new();
             let (client, url, server) = serve_once(raw_reply(
                 status,
@@ -2335,14 +2466,26 @@ mod tests {
                 MP4.len(),
                 MP4,
             ));
-            let error = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap_err();
+            let error = download_media(
+                &client,
+                &fixture.governor,
+                &url,
+                Stream::Default,
+                "head",
+                16,
+                None,
+            )
+            .unwrap_err();
             assert_eq!(error.code, code);
             server.join().unwrap();
             let state = fixture.governor.status().unwrap();
-            assert_eq!(state.safety_latched, false);
+            assert!(!state.safety_latched);
             assert!(state.cooldown_wait > Duration::from_secs(50));
             assert!(state.cooldown_wait <= Duration::from_secs(61));
-            assert_eq!(std::fs::read_dir(&fixture.private.display).unwrap().count(), 0);
+            assert_eq!(
+                std::fs::read_dir(&fixture.private.display).unwrap().count(),
+                0
+            );
         }
     }
 
@@ -2354,7 +2497,16 @@ mod tests {
                 "Content-Type: video/mp4\r\nContent-Range: bytes 0-15/24\r\nContent-Range: {second}\r\n"
             );
             let (client, url, server) = serve_once(raw_reply(206, &headers, 16, &MP4[..16]));
-            let error = download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).unwrap_err();
+            let error = download_media(
+                &client,
+                &fixture.governor,
+                &url,
+                Stream::Default,
+                "head",
+                16,
+                None,
+            )
+            .unwrap_err();
             assert_eq!(error.code, "invalid_media");
             server.join().unwrap();
             assert!(!fixture.governor.status().unwrap().safety_latched);
@@ -2365,7 +2517,18 @@ mod tests {
     fn rejected_media_keeps_challenge_and_retry_after_in_the_shared_state() {
         let fixture = TransferFixture::new();
         let (client, url, server) = serve_once(raw_reply(429, "Retry-After: 3600\r\n", 0, b""));
-        assert!(download_media(&client, &fixture.governor, &url, Stream::Default, "head", 16, None).is_err());
+        assert!(
+            download_media(
+                &client,
+                &fixture.governor,
+                &url,
+                Stream::Default,
+                "head",
+                16,
+                None
+            )
+            .is_err()
+        );
         server.join().unwrap();
         assert!(fixture.governor.status().unwrap().cooldown_wait > Duration::from_secs(3590));
 
@@ -2401,7 +2564,10 @@ mod tests {
         let (upgraded, scheme_upgraded) =
             admitted_media_url("http://resource.msa.buaa.edu.cn/play/1/a.mp4")
                 .expect("declared plain-http URL on the reviewed host");
-        assert_eq!(upgraded.as_str(), "https://resource.msa.buaa.edu.cn/play/1/a.mp4");
+        assert_eq!(
+            upgraded.as_str(),
+            "https://resource.msa.buaa.edu.cn/play/1/a.mp4"
+        );
         assert!(scheme_upgraded);
         let (_, not_upgraded) = admitted_media_url(DECLARED).expect("declared URL");
         assert!(!not_upgraded);

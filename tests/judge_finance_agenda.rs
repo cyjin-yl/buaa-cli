@@ -38,7 +38,10 @@ fn finance_rejects_unknown_fields_without_echoing_them() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&stderr).unwrap()["error"], "invalid_input");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stderr).unwrap()["error"],
+        "invalid_input"
+    );
     assert!(!stderr.contains("PRIVATE-SERIAL-991"));
     assert!(!stderr.contains("SHOULD-NOT-PARSE"));
 }
@@ -57,7 +60,11 @@ fn judge_failure_and_agenda_sync_do_not_perform_network_work() {
         }]
     });
     let output = invoke(&["judge"], &serde_json::to_vec(&judge).unwrap());
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["result"], "read_failed");
     assert_eq!(body["network_performed"], false);
@@ -71,7 +78,11 @@ fn judge_failure_and_agenda_sync_do_not_perform_network_work() {
         "personal": []
     });
     let output = invoke(&["agenda"], &serde_json::to_vec(&agenda).unwrap());
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["result"], "blocked");
     assert_eq!(body["reason"], "cloud_sync_unverified");

@@ -455,7 +455,11 @@ where
         .into_iter()
         .flatten()
         .any(|text| text.trim().is_empty() || text.chars().any(char::is_control));
-    if invalid_text || filter.period.is_some_and(|period| !(1..=14).contains(&period)) {
+    if invalid_text
+        || filter
+            .period
+            .is_some_and(|period| !(1..=14).contains(&period))
+    {
         return Err(serde::de::Error::custom("invalid classroom filter"));
     }
     Ok(Some(filter))
@@ -469,11 +473,15 @@ impl ClassroomFilter {
             .is_none_or(|wanted| wanted == building)
             && self.query.as_deref().is_none_or(|query| {
                 building.contains(query)
-                    || room["name"].as_str().is_some_and(|name| name.contains(query))
+                    || room["name"]
+                        .as_str()
+                        .is_some_and(|name| name.contains(query))
             })
             && self.period.is_none_or(|period| {
                 room["free_periods"].as_array().is_some_and(|periods| {
-                    periods.iter().any(|value| value.as_u64() == Some(u64::from(period)))
+                    periods
+                        .iter()
+                        .any(|value| value.as_u64() == Some(u64::from(period)))
                 })
             })
     }
@@ -1416,7 +1424,10 @@ fn admit_checked_json(
     }) {
         return withheld(service, status, content_type, bytes, "credential_echo");
     }
-    if let Request::Classrooms { filter: Some(filter), .. } = request
+    if let Request::Classrooms {
+        filter: Some(filter),
+        ..
+    } = request
         && output["result"] == "ok"
         && let Some(rooms) = output["data"].as_array_mut()
     {
@@ -2423,7 +2434,7 @@ pub fn reread(
         "running" => Service::Running,
         _ => return Err(invalid()),
     };
-    if base64.len() as u64 > (LIMIT + 2) / 3 * 4 {
+    if base64.len() as u64 > LIMIT.div_ceil(3) * 4 {
         return Err(invalid());
     }
     let bytes = Zeroizing::new(STANDARD.decode(base64).map_err(|_| invalid())?);
@@ -2511,7 +2522,10 @@ pub fn schema() -> Value {
     ]);
     let classrooms = |mut fields: Vec<(&str, Value)>| {
         fields.extend([
-            ("campus_id", json!({"type":"integer","minimum":i64::MIN,"maximum":i64::MAX})),
+            (
+                "campus_id",
+                json!({"type":"integer","minimum":i64::MIN,"maximum":i64::MAX}),
+            ),
             ("date", string()),
         ]);
         let mut shape = service("classrooms", fields);
@@ -2981,9 +2995,14 @@ mod tests {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::SET_COOKIE,
-            "sid=synthetic-issued-value; Path=/; HttpOnly".parse().unwrap(),
+            "sid=synthetic-issued-value; Path=/; HttpOnly"
+                .parse()
+                .unwrap(),
         );
-        headers.append(reqwest::header::SET_COOKIE, "empty=; Path=/".parse().unwrap());
+        headers.append(
+            reqwest::header::SET_COOKIE,
+            "empty=; Path=/".parse().unwrap(),
+        );
         headers.append(
             reqwest::header::SET_COOKIE,
             "quoted=\"synthetic-quoted\"".parse().unwrap(),
@@ -3028,7 +3047,13 @@ mod tests {
         // The venue name echoes the just-issued value, so this response is
         // still withheld even though issuance alone is no longer a refusal.
         assert!(issued.carries(body));
-        let echo = withheld(Service::Cgyy, 200, Some("application/json"), body, "credential_echo");
+        let echo = withheld(
+            Service::Cgyy,
+            200,
+            Some("application/json"),
+            body,
+            "credential_echo",
+        );
         assert_eq!(echo["raw_evidence_withheld"], true);
         assert!(echo.get("data").is_none());
         assert!(echo.get("upstream_message").is_none());
@@ -3054,7 +3079,10 @@ mod tests {
         let html = b"<html><body>an actual HTML page</body></html>";
         let output = parse(Service::Classrooms, 200, Some("text/html"), html, "rooms");
         assert_eq!(output["result"], "sensitive_response_withheld");
-        assert_eq!(output["fallback_reason"], "invalid_json_authenticated_response");
+        assert_eq!(
+            output["fallback_reason"],
+            "invalid_json_authenticated_response"
+        );
     }
     #[test]
     fn classroom_periods() {
@@ -3063,11 +3091,14 @@ mod tests {
     }
     #[test]
     fn classroom_filter_keeps_matching_rows_after_admission() {
-        let request: Request = serde_json::from_str(r#"{
+        let request: Request = serde_json::from_str(
+            r#"{
             "service":"classrooms","enabled":true,"cookie":"sid=1234567",
             "campus_id":1,"date":"2026-11-23",
             "filter":{"building":"A","query":"10","period":3}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let body = r#"{"e":0,"m":"ok","d":{"list":{
             "A":[{"id":1,"name":"101","kxsds":"1,3"},
                 {"id":2,"name":"102","kxsds":"1"},
@@ -3075,8 +3106,13 @@ mod tests {
             "B":[{"id":4,"name":"101","kxsds":"3"}]}}}"#;
         let admit = |body: &str| {
             admit_checked_json(
-                &request, &IssuedCookies::default(), Service::Classrooms, 200,
-                Some("application/json"), body.as_bytes(), "rooms",
+                &request,
+                &IssuedCookies::default(),
+                Service::Classrooms,
+                200,
+                Some("application/json"),
+                body.as_bytes(),
+                "rooms",
             )
         };
         let filtered = admit(body);

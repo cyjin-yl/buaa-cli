@@ -312,9 +312,14 @@ impl<'a> Downloader<'a> {
         network_failure: bool,
     ) -> Result<(u16, Option<String>, bool), Error> {
         let status = response.status().as_u16();
-        let retry = response.headers().get("retry-after")
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let challenge = response.headers().iter()
+        let retry = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let challenge = response
+            .headers()
+            .iter()
             .any(|(name, value)| net::challenge_header(name.as_str(), value.as_bytes()));
         drop(response);
         lease
@@ -366,16 +371,27 @@ impl<'a> Downloader<'a> {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let status = response.status().as_u16();
-        let retry = response.headers().get("retry-after")
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let challenge = response.headers().iter()
+        let retry = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let challenge = response
+            .headers()
+            .iter()
             .any(|(name, value)| net::challenge_header(name.as_str(), value.as_bytes()));
         let mut body = Vec::new();
-        lease.observe_http_many(
-            status,
-            response.headers().get_all("retry-after").iter().map(|value| value.to_str().ok()),
-            challenge,
-        ).map_err(|_| unavailable())?;
+        lease
+            .observe_http_many(
+                status,
+                response
+                    .headers()
+                    .get_all("retry-after")
+                    .iter()
+                    .map(|value| value.to_str().ok()),
+                challenge,
+            )
+            .map_err(|_| unavailable())?;
         let read = response.by_ref().take(max + 1).read_to_end(&mut body);
         let failed = read.is_err() || body.len() as u64 > max;
         drop(response);
@@ -489,20 +505,31 @@ impl<'a> Downloader<'a> {
             }
         };
         let status = response.status().as_u16();
-        let retry = response.headers().get("retry-after")
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let challenge = response.headers().iter()
+        let retry = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let challenge = response
+            .headers()
+            .iter()
             .any(|(name, value)| net::challenge_header(name.as_str(), value.as_bytes()));
         let encoding_ok = response
             .headers()
             .get_all("content-encoding")
             .iter()
             .all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"));
-        lease.observe_http_many(
-            status,
-            response.headers().get_all("retry-after").iter().map(|value| value.to_str().ok()),
-            challenge,
-        ).map_err(|_| unavailable())?;
+        lease
+            .observe_http_many(
+                status,
+                response
+                    .headers()
+                    .get_all("retry-after")
+                    .iter()
+                    .map(|value| value.to_str().ok()),
+                challenge,
+            )
+            .map_err(|_| unavailable())?;
         if status != 200 || challenge || !encoding_ok {
             let _ = Self::classify(lease, response, false)?;
             return Err(unavailable());
@@ -848,12 +875,10 @@ mod tests {
         );
         let observations: Vec<_> = server.requests.try_iter().collect();
         assert_eq!(observations.len(), 4);
-        assert!(
-            observations.windows(2).all(|pair| {
-                pair[1].0.duration_since(pair[0].0)
-                    >= Duration::from_millis(crate::governor::MIN_INTERVAL_MS)
-            })
-        );
+        assert!(observations.windows(2).all(|pair| {
+            pair[1].0.duration_since(pair[0].0)
+                >= Duration::from_millis(crate::governor::MIN_INTERVAL_MS)
+        }));
         let second_path = fixture.0.join("second.zip");
         let second = fetch_from(
             &json!({"output":second_path}).to_string(),
@@ -878,12 +903,20 @@ mod tests {
     fn oversized_small_body_records_failure_without_losing_retry_headers() {
         let fixture = Fixture::new();
         let server = Server::new(|socket, _, _| {
-            reply(socket, 200, "Retry-After: 1\r\nRetry-After: 3600\r\n", b"oversized");
+            reply(
+                socket,
+                200,
+                "Retry-After: 1\r\nRetry-After: 3600\r\n",
+                b"oversized",
+            );
         });
         let cache = fixture.cache();
         let downloader = test_downloader(&fixture, &cache, &server);
         let url = Url::parse("https://github.com/robots.txt").unwrap();
-        assert_eq!(downloader.small_get(&url, 2).err().unwrap().code, "unavailable");
+        assert_eq!(
+            downloader.small_get(&url, 2).err().unwrap().code,
+            "unavailable"
+        );
         let status = downloader.governor.status().unwrap();
         assert_eq!(status.consecutive_network_failures, 1);
         assert!(status.cooldown_wait > Duration::from_secs(3500));
@@ -895,12 +928,20 @@ mod tests {
     fn duplicate_invalid_retry_after_retains_rate_limit_floor() {
         let fixture = Fixture::new();
         let server = Server::new(|socket, _, _| {
-            reply(socket, 429, "Retry-After: invalid\r\nRetry-After: 1\r\n", b"");
+            reply(
+                socket,
+                429,
+                "Retry-After: invalid\r\nRetry-After: 1\r\n",
+                b"",
+            );
         });
         let cache = fixture.cache();
         let downloader = test_downloader(&fixture, &cache, &server);
         let url = Url::parse("https://github.com/robots.txt").unwrap();
-        assert_eq!(downloader.small_get(&url, MAX_ROBOTS).err().unwrap().code, "rate_limited");
+        assert_eq!(
+            downloader.small_get(&url, MAX_ROBOTS).err().unwrap().code,
+            "rate_limited"
+        );
         assert!(downloader.governor.status().unwrap().cooldown_wait > Duration::from_secs(1700));
         assert_eq!(server.count.load(Ordering::SeqCst), 1);
     }

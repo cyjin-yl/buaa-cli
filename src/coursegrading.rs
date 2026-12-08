@@ -736,11 +736,13 @@ pub fn classify_postcondition(
     match evidence {
         PostconditionEvidence::NoRequestSent => NotSubmitted,
         PostconditionEvidence::RequestSentAwaitingVerdict => SubmittedUnconfirmed,
-        PostconditionEvidence::Authoritative { attempt_id, verdicts: [verdict] }
-            if !attempt_id.is_empty()
-                && verdict.attempt_id == attempt_id
-                && verdict.target == preview.target()
-                && submission_key(preview).is_ok_and(|key| key == verdict.idempotency_key) =>
+        PostconditionEvidence::Authoritative {
+            attempt_id,
+            verdicts: [verdict],
+        } if !attempt_id.is_empty()
+            && verdict.attempt_id == attempt_id
+            && verdict.target == preview.target()
+            && submission_key(preview).is_ok_and(|key| key == verdict.idempotency_key) =>
         {
             match verdict.verdict {
                 SubmissionVerdict::Accepted => Accepted,
@@ -964,7 +966,7 @@ mod tests {
     fn preview_receipt_states_local_only_basis_and_refuses_forgery() {
         let p = p();
         let basis = p.evidence_basis.to_json();
-        assert_eq!(p.accepted_postcondition_known, false);
+        assert!(!p.accepted_postcondition_known);
         assert_eq!(basis["source_reference"], SOURCE_REFERENCE);
         assert_eq!(basis["requests_performed"], 0);
         assert_eq!(basis["transport_equivalence"], "not_established");
@@ -1367,22 +1369,25 @@ mod tests {
         assert_eq!(result["accepted_postcondition_known"], false);
         assert_eq!(result["evidence_basis"]["requests_performed"], 0);
         assert_eq!(result["evidence_basis"]["submission"], "refused");
-        assert_eq!(result["evidence_basis"]["accepted_postcondition"], "not_established");
+        assert_eq!(
+            result["evidence_basis"]["accepted_postcondition"],
+            "not_established"
+        );
         // The multipart body is built from the confirmed bytes; the boundary is
         // the preview digest and the content type names it.
         assert_eq!(
             result["multipart"]["content_type"],
             format!("multipart/form-data; boundary=buaa-{digest}")
         );
-        let body = STANDARD.decode(result["multipart"]["body_base64"].as_str().unwrap()).unwrap();
+        let body = STANDARD
+            .decode(result["multipart"]["body_base64"].as_str().unwrap())
+            .unwrap();
         let text = String::from_utf8(body.clone()).unwrap();
         assert!(text.contains("name=\"file\""));
         assert!(text.contains("abc"));
         assert_eq!(result["multipart"]["body_bytes"], body.len());
         // The idempotency key matches the ledger derivation.
-        let key = hash(
-            &serde_json::to_vec(&("c", "a", "p", digest)).unwrap(),
-        );
+        let key = hash(&serde_json::to_vec(&("c", "a", "p", digest)).unwrap());
         assert_eq!(result["idempotency_key"], key);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
@@ -1405,7 +1410,10 @@ mod tests {
             "duplicate_submission"
         );
         req["reconfirm"] = json!(true);
-        assert_eq!(submit_confirmed(&req.to_string()).unwrap()["reconfirmed"], true);
+        assert_eq!(
+            submit_confirmed(&req.to_string()).unwrap()["reconfirmed"],
+            true
+        );
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
     #[test]
@@ -1415,10 +1423,7 @@ mod tests {
             schema["operations"]["submit"]["stdin_request"],
             "submit_request"
         );
-        assert_eq!(
-            schema["operations"]["submit"]["network_access"],
-            false
-        );
+        assert_eq!(schema["operations"]["submit"]["network_access"], false);
         assert_eq!(
             schema["operations"]["submit"]["outputs"],
             json!(["submission_admitted"])
@@ -1445,9 +1450,21 @@ mod tests {
             .iter()
             .find(|value| value["properties"]["result"] == json!({"const":"submission_admitted"}))
             .expect("submission_admitted alternative present");
-        assert_eq!(admitted["properties"]["remote_request"], json!({"const":false}));
-        assert_eq!(admitted["properties"]["submission_success"], json!({"type":"null"}));
-        assert_eq!(admitted["properties"]["submission_verdict_known"], json!({"const":false}));
-        assert_eq!(admitted["properties"]["accepted_postcondition_known"], json!({"const":false}));
+        assert_eq!(
+            admitted["properties"]["remote_request"],
+            json!({"const":false})
+        );
+        assert_eq!(
+            admitted["properties"]["submission_success"],
+            json!({"type":"null"})
+        );
+        assert_eq!(
+            admitted["properties"]["submission_verdict_known"],
+            json!({"const":false})
+        );
+        assert_eq!(
+            admitted["properties"]["accepted_postcondition_known"],
+            json!({"const":false})
+        );
     }
 }
