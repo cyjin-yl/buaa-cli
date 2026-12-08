@@ -677,28 +677,38 @@ fn preview_timestamp(requested: Option<&str>) -> Result<String, Error> {
     }
 }
 
-/// `emitAjax` signs sorted primitive fields and posts them as
-/// `application/x-www-form-urlencoded`. Empty strings stay in the body but are
-/// omitted from the signature, matching the public app.
-fn signed_form_preview(path: &str, fields: &[(&str, String)], timestamp: &str) -> Value {
+/// `emitAjax` signs sorted primitive fields. GET appends `nocache` and sends
+/// the fields as a query string; POST sends them as a form body. Empty strings
+/// stay on the wire but are omitted from the signature.
+fn signed_preview(path: &str, method: &str, fields: &[(&str, String)], timestamp: &str) -> Value {
     use sha2::{Digest, Sha256};
+    let mut fields = fields.to_vec();
+    if method == "GET" {
+        fields.retain(|(key, _)| *key != "nocache");
+        fields.push(("nocache", timestamp.to_string()));
+    }
     let mut parameters = BTreeMap::new();
-    let mut body = String::new();
-    for (key, value) in fields {
-        if !body.is_empty() {
-            body.push('&');
+    let mut encoded = String::new();
+    for (key, value) in &fields {
+        if !encoded.is_empty() {
+            encoded.push('&');
         }
-        body.push_str(key);
-        body.push('=');
-        body.push_str(&encode_uri_component(value));
+        encoded.push_str(key);
+        encoded.push('=');
+        encoded.push_str(&encode_uri_component(value));
         if !value.is_empty() {
             parameters.insert((*key).to_string(), Value::String(value.clone()));
         }
     }
     let signature = sign(path, &parameters, timestamp);
+    let (url, body) = if method == "GET" {
+        (format!("{ORIGIN}{SERVER}{path}?{encoded}"), String::new())
+    } else {
+        (format!("{ORIGIN}{SERVER}{path}"), encoded)
+    };
     json!({
-        "method": "POST",
-        "url": format!("{ORIGIN}{SERVER}{path}"),
+        "method": method,
+        "url": url,
         "headers": {
             "app-key": APP_KEY,
             "timestamp": timestamp,
@@ -744,7 +754,7 @@ fn reservation_request_preview(request: &IntentInput, timestamp: &str) -> Result
         Intent::Reserve => "/api/reservation/order/submit",
         Intent::Cancel => "/api/orders/cancel/batch_space",
     };
-    Ok(signed_form_preview(path, &fields, timestamp))
+    Ok(signed_preview(path, "POST", &fields, timestamp))
 }
 
 /// Admit one typed seminar-room reservation intent into a caller-owned ledger.
@@ -830,13 +840,63 @@ pub fn reservation(input: &str, online: bool) -> Result<Value, Error> {
     }))
 }
 
-const RECOVERED_WRITE_PATHS: &[&str] = &[
-    "/api/reservation/order/submit",
-    "/api/orders/cancel/batch_space",
-    "/api/venue/finances/order/pay",
-    "/api/venue/finances/order/cancel",
-    "/api/venue/prints",
+const RECOVERED_ENDPOINTS: &[(&str, &str, bool)] = &[
+    ("/api/right", "GET", false),
+    ("/api/users", "GET", false),
+    ("/api/codes/parent_ids", "GET", false),
+    ("/api/codes/code_keys", "GET", false),
+    ("/api/front/website/codes/code_keys", "GET", false),
+    ("/api/syssets", "GET", false),
+    ("/api/sys_sets/key/", "GET", true),
+    ("/api/middle/nationality", "GET", false),
+    ("/changeSys", "GET", false),
+    ("/api/front/website/catalog_list", "GET", false),
+    ("/roleLogin", "POST", false),
+    ("/delFile/", "POST", true),
+    ("/api/coupons/mine/valid", "GET", false),
+    ("/api/venue/finances/order/detail", "GET", false),
+    ("/api/venue/finances/order/pay", "POST", false),
+    ("/api/venue/finances/order/cancel", "POST", false),
+    ("/api/orders/code/", "GET", true),
+    ("/api/orders/order_no_code", "GET", false),
+    ("/api/orders/print/detail", "GET", false),
+    ("/api/venue/prints", "POST", false),
+    ("/api/sys/attachment/view/", "GET", true),
+    ("/api/reservation/campus/venue/info", "GET", false),
+    ("/api/reservation/day/info", "GET", false),
+    ("/api/reservation/order/info", "POST", false),
+    ("/api/orders/admin/take", "POST", false),
+    ("/api/orders/", "GET", true),
+    ("/api/front/website/venue_sites/", "GET", true),
+    ("/api/orders/cancel/batch_space", "POST", false),
+    ("/api/users/check_uid", "GET", false),
+    ("/api/captcha/check", "POST", false),
+    ("/api/captcha/get", "GET", false),
+    ("/api/reservation/order/submit", "POST", false),
+    ("/api/middle/college/leader", "GET", false),
+    ("/api/orders/wait_order", "GET", false),
 ];
+
+fn endpoint_method(path: &str) -> Option<&'static str> {
+    if !path.starts_with('/')
+        || path.contains('?')
+        || path.contains('#')
+        || path.chars().any(char::is_control)
+    {
+        return None;
+    }
+    for (candidate, method, dynamic) in RECOVERED_ENDPOINTS {
+        if !dynamic && *candidate == path {
+            return Some(method);
+        }
+    }
+    for (candidate, method, dynamic) in RECOVERED_ENDPOINTS {
+        if *dynamic && path.starts_with(candidate) && path.len() > candidate.len() {
+            return Some(method);
+        }
+    }
+    None
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -846,6 +906,8 @@ struct WritePreviewInput {
     timestamp: Option<String>,
     #[serde(default)]
     data: serde_json::Map<String, Value>,
+    #[serde(default)]
+    fields: Option<Vec<(String, Value)>>,
 }
 
 /// Reconstruct one recovered `emitAjax` POST without accepting a credential or
@@ -855,24 +917,33 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
     let mut deserializer = serde_json::Deserializer::from_str(input);
     let request: WritePreviewInput = object(&mut deserializer).map_err(|_| invalid_intent())?;
     deserializer.end().map_err(|_| invalid_intent())?;
-    if !RECOVERED_WRITE_PATHS.contains(&request.path.as_str()) {
-        return Err(Error::new(
+    let method = endpoint_method(&request.path).ok_or_else(|| {
+        Error::new(
             "unsupported",
-            "venue preview only reconstructs recovered write paths and never sends them",
-        ));
+            "venue preview only reconstructs recovered emitAjax endpoints and never sends them",
+        )
+    })?;
+    if request.data.len() > 32 || request.fields.as_ref().is_some_and(|fields| fields.len() > 32) {
+        return Err(invalid_intent());
     }
-    if request.data.len() > 32 {
+    if request.fields.is_some() && !request.data.is_empty() {
         return Err(invalid_intent());
     }
     let timestamp = preview_timestamp(request.timestamp.as_deref())?;
     let mut fields = Vec::new();
-    for (key, value) in request.data {
+    let input_fields = match request.fields {
+        Some(fields) => fields,
+        None => request.data.into_iter().collect(),
+    };
+    for (key, value) in input_fields {
         if [
             "paySecret",
             "password",
             "access_token",
             "cgAuthorization",
             "cardNo",
+            "pwd",
+            "secret",
         ]
         .contains(&key.as_str())
             || key.chars().any(char::is_control)
@@ -894,7 +965,8 @@ pub fn preview(input: &str, online: bool) -> Result<Value, Error> {
         "schema_version": 1,
         "type": "venue_signed_request_preview",
         "path": request.path,
-        "request_preview": signed_form_preview(&request.path, &borrowed, &timestamp),
+        "method": method,
+        "request_preview": signed_preview(&request.path, method, &borrowed, &timestamp),
         "remote_request": false,
         "network_requests_performed": false,
         "write_operations_performed": false,
@@ -957,8 +1029,8 @@ pub fn schema() -> Value {
                     "request_preview":{"type":"object","required":["method","url","headers","body","body_sha256","sent"],
                         "properties":{"method":{"const":"POST"},"sent":{"const":false}}}}},
             "network":"None. The preview reproduces emitAjax signing and form encoding; --online changes nothing."},
-        "preview":{"description":"Signed form preview for a recovered write path. Secret fields are refused and nothing is transmitted.",
-            "paths":["/api/reservation/order/submit","/api/orders/cancel/batch_space","/api/venue/finances/order/pay","/api/venue/finances/order/cancel","/api/venue/prints"],
+        "preview":{"description":"Signed preview for a recovered emitAjax endpoint. GET adds nocache and a query string; POST sends a form body. Secret fields are refused and nothing is transmitted.",
+            "endpoints":RECOVERED_ENDPOINTS.iter().map(|(path,method,dynamic)| json!({"path":path,"method":method,"dynamic":dynamic})).collect::<Vec<_>>(),
             "network":"None."},
         "online_requires":{"all":["payload.session.access_token"],"day":["payload.venue_site_id","payload.date"],"codes":["payload.code_key"]},
         "authentication":"Existing access_token from protected stdin only; cgAuthorization header, no login, persistence, refresh or retry.",
@@ -1286,6 +1358,40 @@ mod tests {
         )
         .is_err());
         assert!(preview(r#"{"path":"/api/login","data":{}}"#, false).is_err());
+        let get = preview(
+            r#"{"path":"/api/orders/wait_order","timestamp":"1700000000123","fields":[]}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(get["request_preview"]["method"], "GET");
+        assert_eq!(
+            get["request_preview"]["url"],
+            "https://cgyy.buaa.edu.cn/venue-zhjs-server/api/orders/wait_order?nocache=1700000000123"
+        );
+        assert_eq!(
+            get["request_preview"]["headers"]["sign"],
+            "b13190f91edc96cb2439020c2aec9221"
+        );
+        assert_eq!(get["request_preview"]["body"], "");
+        let dynamic = preview(
+            r#"{"path":"/api/orders/code/42","timestamp":"1700000000123"}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            dynamic["request_preview"]["headers"]["sign"],
+            "03343a388c74c2bd05bb59a0ee751405"
+        );
+        let delete = preview(
+            r#"{"path":"/delFile/9","timestamp":"1700000000123"}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(delete["request_preview"]["method"], "POST");
+        assert_eq!(
+            delete["request_preview"]["headers"]["sign"],
+            "b49517f1bcdf69242f1a61cf2912809b"
+        );
     }
 
     #[test]

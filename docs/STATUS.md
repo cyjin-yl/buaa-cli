@@ -4092,3 +4092,12 @@ chunks, 52 unique wrapped endpoints were recovered and compiled into the
 pairs, preserves the browser's property order, and chooses AES or plain JSON
 from the recovered wrapper. No request is sent. The 30 libbook library cases
 include the full-allowlist regression.
+
+## 2026-12-08: full venue emitAjax endpoint allowlist
+
+The retained venue bundle yields 34 unique `emitAjax` endpoints. The preview
+allowlist now covers all of them, including six dynamic path prefixes. GET
+previews append `nocache` and sign the query string; POST previews sign the
+urlencoded body. Ordered field pairs preserve form order, and secret fields
+are refused. The 24 venue library cases include fixed GET and dynamic-path
+signature vectors. No request is sent.

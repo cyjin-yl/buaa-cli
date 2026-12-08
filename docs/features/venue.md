@@ -51,7 +51,10 @@ transport. A key already present in `previous_ledger` is refused unless
 `reconfirm: true` is supplied, so replaying a command cannot double-admit an
 intent. The caller owns ledger persistence.
 
-`buaa venue preview` reconstructs the same wrapper for the other recovered
-write paths: payment, payment cancellation and print. It refuses secret
-fields (`paySecret`, card number, access token) and performs no request.
-Remote acceptance and postconditions remain unverified.
+`buaa venue preview` reconstructs all 34 recovered `emitAjax` endpoints. GET
+previews append `nocache=<timestamp>` and sign the query string; POST previews
+sign the form body. Dynamic paths such as `/api/orders/code/<id>` and
+`/delFile/<id>` are admitted by their recovered prefix. Use ordered `fields`
+when the form's property order matters. Secret fields (`paySecret`, card
+number, access token, password) are refused. No request is sent; remote
+acceptance and postconditions remain unverified.

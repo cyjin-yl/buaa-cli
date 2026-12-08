@@ -751,7 +751,7 @@
       "evidence": {
         "signed_preview_2026_12_08": {
           "command": "buaa venue reserve|cancel; buaa venue preview",
-          "implemented": "Reserve and cancel receipts include the public emitAjax form preview: app-key, timestamp, MD5 sign, urlencoded body and sent false. preview covers recovered pay, pay-cancel and print paths and refuses secret fields.",
+          "implemented": "Reserve and cancel receipts include the public emitAjax form preview: app-key, timestamp, MD5 sign, urlencoded body and sent false. preview covers all 34 recovered emitAjax endpoints, including GET nocache queries, POST forms and dynamic paths, and refuses secret fields.",
           "boundary": "No transport is opened. Remote acceptance, payment and postconditions are not claimed."
         },
         "reservation_intent_2026_12_02": {
