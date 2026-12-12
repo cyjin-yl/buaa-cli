@@ -271,6 +271,27 @@ fn review_governor() -> Result<Governor, crate::net::Error> {
     })
 }
 
+/// Inspect existing governor history without creating state, taking a request
+/// lease, or performing network I/O. This snapshot is not request permission.
+pub fn diagnostic_status() -> Value {
+    match review_governor() {
+        Ok(governor) => governor.diagnostic_snapshot(),
+        Err(_) => diagnostic_result("history_unavailable", "inspect_local_history"),
+    }
+}
+
+fn diagnostic_result(result: &str, next_action: &str) -> Value {
+    json!({
+        "schema_version": 1,
+        "type": "governor_status",
+        "result": result,
+        "next_action": next_action,
+        "network_performed": false,
+        "state_changed": false,
+        "request_permission": false
+    })
+}
+
 /// Preview a deliberate, offline migration of known pre-reboot history.
 /// Normal initialization/status/resume still reject mismatched boot identities.
 pub fn boot_review_plan() -> Result<Value, crate::net::Error> {
@@ -514,7 +535,19 @@ pub fn boot_review_schema() -> Value {
         }
     });
     json!({
-        "commands":["boot-review-plan","boot-review-commit --offline","review-outcome-plan","review-outcome-commit --offline"],
+        "commands":["status","boot-review-plan","boot-review-commit --offline","review-outcome-plan","review-outcome-commit --offline"],
+        "status_stdout_schema":{
+            "type":"object","additionalProperties":false,
+            "required":["schema_version","type","result","next_action","network_performed","state_changed","request_permission"],
+            "properties":{
+                "schema_version":{"const":1},"type":{"const":"governor_status"},
+                "result":{"enum":["history_unavailable","busy","unknown_outcome","boot_review_required","clock_unavailable","cooldown","request_gap","no_known_interactive_wait"]},
+                "next_action":{"type":"string"},"network_performed":{"const":false},"state_changed":{"const":false},"request_permission":{"const":false},
+                "boot_matches":{"type":"boolean"},
+                "request_wait_ms":milliseconds,"background_wait_ms":milliseconds,"cooldown_wait_ms":milliseconds,
+                "retained_request_wait_ms":milliseconds,"retained_background_wait_ms":milliseconds,"retained_cooldown_wait_ms":milliseconds
+            }
+        },
         "network_access":false,"max_input_bytes":MAX_STATE_BYTES,
         "plan_stdout_schema":plan,
         "outcome_review":{
@@ -846,6 +879,65 @@ impl Governor {
             return Err("governor lock is invalid".into());
         }
         Ok((file, created))
+    }
+
+    fn diagnostic_snapshot(&self) -> Value {
+        let (lock, _) = match self.open_lock(false) {
+            Ok(lock) => lock,
+            Err(_) => return diagnostic_result("history_unavailable", "inspect_local_history"),
+        };
+        let _guard = match lock_exclusive(lock) {
+            Ok(guard) => guard,
+            Err(error) if error == "another process holds the account request lease" => {
+                return diagnostic_result("busy", "wait_for_existing_request");
+            }
+            Err(_) => return diagnostic_result("history_unavailable", "inspect_local_history"),
+        };
+        let (state, bytes) = match self.load_record() {
+            Ok(record) => record,
+            Err(_) => return diagnostic_result("history_unavailable", "inspect_local_history"),
+        };
+        let boot_matches = state.boot_id == self.boot_id;
+        if state.pending.is_some() {
+            let mut result = diagnostic_result("unknown_outcome", "investigate_pending_request");
+            result["boot_matches"] = json!(boot_matches);
+            return result;
+        }
+        if !boot_matches {
+            // The ordinary review remains the only authority for a migration.
+            // Report its retained waits, not elapsed time on the new boot.
+            return match self.review_plan(&state, &bytes) {
+                Ok(plan) => {
+                    let mut result = diagnostic_result("boot_review_required", "buaa governor boot-review-plan");
+                    result["boot_matches"] = json!(false);
+                    result["retained_request_wait_ms"] = json!(plan.request_wait_ms);
+                    result["retained_background_wait_ms"] = json!(plan.background_wait_ms);
+                    result["retained_cooldown_wait_ms"] = json!(plan.cooldown_wait_ms);
+                    result
+                }
+                Err(_) => diagnostic_result("history_unavailable", "inspect_local_history"),
+            };
+        }
+        let now = match now_ms() {
+            Ok(now) if now >= state.last_observed_ms => now,
+            _ => return diagnostic_result("clock_unavailable", "inspect_local_clock"),
+        };
+        let request_wait = retained_wait(state.next_request_ms, now);
+        let background_wait = retained_wait(state.next_background_ms, now);
+        let cooldown_wait = retained_wait(state.cooldown_until_ms, now);
+        let (status, action) = if cooldown_wait > 0 {
+            ("cooldown", "wait_for_cooldown")
+        } else if request_wait > 0 {
+            ("request_gap", "wait_for_request_gap")
+        } else {
+            ("no_known_interactive_wait", "normal_governed_request")
+        };
+        let mut result = diagnostic_result(status, action);
+        result["boot_matches"] = json!(true);
+        result["request_wait_ms"] = json!(request_wait);
+        result["background_wait_ms"] = json!(background_wait);
+        result["cooldown_wait_ms"] = json!(cooldown_wait);
+        result
     }
 
     fn load(&self) -> Result<State, String> {
@@ -1853,6 +1945,47 @@ mod tests {
         state.next_background_ms = 0;
         state.cooldown_until_ms = 0;
         governor.save(&state, false).unwrap();
+    }
+
+    #[test]
+    fn diagnostic_snapshot_reports_boot_mismatch_without_modifying_history() {
+        let (_fixture, governor) = old_boot_fixture();
+        let (_, original) = governor.load_record().unwrap();
+        let snapshot = governor.diagnostic_snapshot();
+        assert_eq!(snapshot["result"], "boot_review_required");
+        assert_eq!(snapshot["boot_matches"], false);
+        assert_eq!(snapshot["retained_cooldown_wait_ms"], 2_500_000);
+        assert_eq!(snapshot["state_changed"], false);
+        assert_eq!(snapshot["request_permission"], false);
+        assert_eq!(governor.load_record().unwrap().1, original);
+    }
+
+    #[test]
+    fn diagnostic_snapshot_does_not_offer_boot_review_for_unknown_outcome() {
+        let (_fixture, governor) = old_boot_fixture();
+        let (mut state, _) = governor.load_record().unwrap();
+        state.pending = Some(RequestKind::Interactive);
+        governor.save(&state, false).unwrap();
+        let (_, original) = governor.load_record().unwrap();
+        let snapshot = governor.diagnostic_snapshot();
+        assert_eq!(snapshot["result"], "unknown_outcome");
+        assert_eq!(snapshot["boot_matches"], false);
+        assert_eq!(snapshot["request_permission"], false);
+        assert_eq!(governor.load_record().unwrap().1, original);
+    }
+
+    #[test]
+    fn diagnostic_snapshot_reports_current_boot_and_existing_lease() {
+        let fixture = Fixture::new();
+        let governor = fixture.open();
+        let (_, original) = governor.load_record().unwrap();
+        let snapshot = governor.diagnostic_snapshot();
+        assert_eq!(snapshot["boot_matches"], true);
+        assert_eq!(snapshot["request_permission"], false);
+        assert_eq!(governor.load_record().unwrap().1, original);
+        let lease = governor.try_acquire(RequestKind::Interactive).unwrap();
+        assert_eq!(governor.diagnostic_snapshot()["result"], "busy");
+        lease.finish(Outcome::Success).unwrap();
     }
 
     #[test]
