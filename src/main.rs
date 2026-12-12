@@ -73,13 +73,16 @@ fn service_error(error: buaa_cli::net::Error) -> CliError {
         "conflict" | "immutable_conflict" => ("conflict", 9),
         _ => ("unavailable", 7),
     };
-    let message = match error.source {
+    let mut message = match error.source {
         Some(source) => format!(
             "{} [src_file={} src_line={} invariant={}]",
             error.message, source.file, source.line, source.invariant,
         ),
         None => error.message.into(),
     };
+    if error.code == "governor_denied" {
+        message.push_str("; inspect local state with `buaa governor status` (offline)");
+    }
     (code, exit, message)
 }
 
@@ -244,6 +247,8 @@ fn run_gateway(args: &[String]) -> CliResult {
 
 fn run_governor(args: &[String]) -> CliResult {
     match args.first().map(String::as_str) {
+        Some("status") if args.len() == 1 => emit(&buaa_cli::governor::diagnostic_status()),
+        Some("status") => Err(("invalid_input", 2, "governor status is offline and takes no options".into())),
         Some("boot-review-plan") if args.len() == 1 => {
             emit(&buaa_cli::governor::boot_review_plan().map_err(service_error)?)
         }
@@ -271,7 +276,7 @@ fn run_governor(args: &[String]) -> CliResult {
         _ => Err((
             "unsupported",
             3,
-            "expected governor boot-review-plan|boot-review-commit --offline|review-outcome-plan|review-outcome-commit --offline".into(),
+            "expected governor status|boot-review-plan|boot-review-commit --offline|review-outcome-plan|review-outcome-commit --offline".into(),
         )),
     }
 }
@@ -855,7 +860,7 @@ fn run() -> CliResult {
     match command {
         "help" | "--help" if args.len() <= 1 => emit(&json!({
             "schema_version": 1,
-            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor boot-review|review-outcome-plan|review-outcome-commit", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read|plan [--online]", "coursegrading unsupported|probe-https|preview|status [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
+            "commands": ["capabilities", "schema", "timed-input [--raw] [--dry-run]", "archive lookup|capture [--online|--refresh]", "organizations list [--online|--refresh]", "departments inventory|retrieve [--online]", "contribution scan|plan", "governor status|boot-review-plan|boot-review-commit --offline|review-outcome-plan|review-outcome-commit --offline", "timetable ics", "timetable session [--online]", "timetable-pg parse", "smart [--online]", "smart session [--online]", "smart token [--online]", "ihome list|detail [--online]", "ihome session [--online]", "welearn materials|search|fetch|practice [--online]", "aerospace materials|search|fetch|practice [--online]", "marks session [--online]", "enrol [--online]", "evaluation [--online]", "checkin [--online]", "venue [--online]", "libbook [--online]", "boya [--online]", "boya session [--online]", "drive [--online]", "shuttle [--online]", "shuttle session [--online]", "electricity [--online]", "os-lab read|plan [--online]", "coursegrading unsupported|probe-https|preview|status [--online]", "judge", "finance", "agenda", "physics-experiment [--online]", "physics-reference catalog|retrieve [--online]", "announcements list [--online|--refresh]", "announcements article [--online|--refresh]", "announcements history", "announcements document [--online|--refresh]", "announcements college-source scse|ic|beijing|shenyuan|h3i|iai|hss|bme|ygy|cst|dept3|ee|zfai|iiif|mse|sepe|math|soft|transportation|physics|sce|sse|sem|fld|me|wrj|yqgdxy|ase [root|notices] [--online|--refresh]", "announcements college-source aviation [root|notices|public-notices] [--online|--refresh]", "announcements college-source rse|sa [root] [--online|--refresh]", "marks gpa", "marks baseline save|show <absolute-path>", "fengrubei info|fetch [--online]", "gateway usage [--online|--refresh]", "gateway resume-auth", "gateway login --online", "gateway logout-plan", "gateway logout-commit --online", "gateway logout-recovery-plan", "gateway logout-recovery-commit --offline", "recordings search", "recordings replay", "recordings session --offline|--online", "recordings session inspect --online", "recordings session diagnose --online", "recordings media --online", "recordings subtitles [--online|--refresh]", "recordings subtitles export", "report", "credits calculate|school6", "spoc surface [root|entry] [--online|--refresh]", "spoc script [--online|--refresh]", "drift check", "timetable ics", "physics pendulum|fit|type-a"],
             "online_sessions": ["judge session --online", "finance session --online", "agenda session --online"],
             "network_policy": {"default":"offline", "opt_in":NETWORK_OPT_IN, "campus_account_enabled":true, "automatic_authentication_retry":false,"public_official_directory_enabled":true},
             "help": "recordings subtitles export reads authorized caller-supplied normalized segments, srt/vtt format and absolute new output path from JSON stdin; it is offline and does not verify source, rights or native track association. timed-input reads [seconds]text lines from stdin; default output NDJSON; --raw explicitly opts into pipe-compatible text; --dry-run validates without waiting. 'recordings session --offline' with intent 'RESUME CLASSROOM AUTH' validates durable governor state without sending a request; 'recordings session diagnose --online' submits no credential. Authentication attempts are always admitted — no latch requires clearing; challenges and HTTP 401/403 are reported per request."
