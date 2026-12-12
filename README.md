@@ -102,7 +102,7 @@ cargo build --locked --offline
 | Course selection | `enrol [--online]` | Separate historical IEAS local list/preview and modern yjsxk existing-session selected-record read. No login, enrolment, withdrawal or authoritative postcondition. See the application boundary below. |
 | Aerospace study | `aerospace materials\|search\|fetch\|practice [--online]` | Pinned community inventory; only the exact reviewed root README and LICENSE are retrievable. Question bank, question images, fonts, implementation and aliases remain excluded. Practice uses authorized local input only. |
 | Contribution discovery | `contribution scan` | Protected-stdin GitHub or fixed-primary Gitea read. `online: true` is the explicit network gate; no issue claim, PR creation, merge or campus permission is granted. |
-| Gateway and governor | `gateway usage` and explicit operation flows; `governor boot-review-plan\|boot-review-commit --offline` | Cache-first gateway usage and local safety flows; no live account operation is claimed. See [`docs/GATEWAY.md`](docs/GATEWAY.md). |
+| Gateway and governor | `gateway usage` and explicit operation flows; `governor status`; `governor boot-review-plan\|boot-review-commit --offline` | Cache-first gateway usage and local safety flows; no live account operation is claimed. See [`docs/GATEWAY.md`](docs/GATEWAY.md). |
 | Defect reporting | `report` | Explicitly writes a GitHub Issue from operator-sanitized input through an installed, authenticated `gh`; authentication failures and uncertain writer outcomes remain explicit. The command does not redact private content: never attach credentials or raw private responses. |
 
 For exact argument shapes, supported college values, output fields, and bounds,
@@ -226,6 +226,12 @@ issue rather than making it eligible. Discovery is a point-in-time observation:
 refresh live permission, discussion, claim and PR state before any separately
 authorized write. Gitea evidence does not create a GitHub stack or transfer
 approvals between hosts.
+
+### Governor recovery diagnostics
+
+When a command reports that the shared governor cannot authorize or persist a request, run `buaa governor status`. It reads existing local state without network I/O or a request reservation. The JSON `result` and `next_action` fields distinguish a busy lease, cooldown, request gap, boot review, unknown outcome, and unavailable history. The snapshot never grants permission or changes state.
+
+After a reboot, `boot_review_required` points to `buaa governor boot-review-plan`. Review the existing offline migration plan and authorize it through the existing commit contract; the status command does not perform recovery or retry a campus request. Retained wait durations are carried over without elapsed-time credit. For an unknown outcome, investigate the pending request instead of attempting boot migration.
 
 ## Examples
 
